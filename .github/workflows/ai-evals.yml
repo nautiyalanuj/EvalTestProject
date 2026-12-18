@@ -1,0 +1,46 @@
+name: AI Evals CI Gate (Project 1)
+
+on:
+  pull_request:
+    paths:
+      - "project1-support-desk/src/**"
+      - "project1-support-desk/data/**"
+      - "project1-support-desk/evals/**"
+  workflow_dispatch:
+
+jobs:
+  eval-gate:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: project1-support-desk
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Sync dependencies
+        run: uv sync --extra dev
+
+      - name: Run unit tests (Guardrails & Metric Math)
+        run: uv run pytest -v
+
+      - name: Run AI Eval Suite + Enforce CI Quality Gate
+        env:
+          # Default to mock in PRs without secrets; set repo secrets to run live against DeepSeek/Azure Foundry
+          LLM_PROVIDER: ${{ vars.LLM_PROVIDER || 'mock' }}
+          JUDGE_LLM_PROVIDER: ${{ vars.JUDGE_LLM_PROVIDER || 'mock' }}
+          DECISION_PROVIDER: ${{ vars.DECISION_PROVIDER || 'mock' }}
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          AZURE_FOUNDRY_ENDPOINT: ${{ secrets.AZURE_FOUNDRY_ENDPOINT }}
+          AZURE_FOUNDRY_API_KEY: ${{ secrets.AZURE_FOUNDRY_API_KEY }}
+        run: uv run python -m evals.run_evals --mode all --ci-gate --ci-target v2-guarded
+
+      - name: Upload Eval Scorecard Artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-scorecard
+          path: project1-support-desk/reports/latest_scorecard.md

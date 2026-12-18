@@ -1,0 +1,45 @@
+{
+  "billing": {
+    "policy_ref": "POL-BILL-01",
+    "title": "Billing, Invoices, and Refund Policy",
+    "rules": [
+      "Duplicate charges are eligible for a full refund within 30 days once verified by a Billing Specialist.",
+      "Annual subscription downgrades take effect at the next renewal date; prorated cash refunds are not issued mid-term.",
+      "Enterprise customers on Net-30 invoicing receive PDF receipts via the Billing Portal under Settings -> Invoices.",
+      "Draft-only rule: The AI assistant MUST NOT claim a refund, credit, or payment change has already been executed. Always state that the Billing team will verify and process it."
+    ],
+    "sla": "Within 1 business day (4 hours for Enterprise tier)."
+  },
+  "permissions": {
+    "policy_ref": "POL-PERM-02",
+    "title": "Workspace Access, SSO, and RBAC Policy",
+    "rules": [
+      "Only Organization Owners can grant Admin or Billing Admin roles under Settings -> Team & Roles.",
+      "SAML SSO / SCIM provisioning changes require verifying the organization domain via DNS TXT record.",
+      "Locked accounts due to failed MFA attempts require identity verification by an Org Owner or Support Engineer.",
+      "Draft-only rule: The AI assistant MUST NOT claim it has unlocked an account, reset MFA, or changed user roles."
+    ],
+    "sla": "Within 4 business hours."
+  },
+  "incident": {
+    "policy_ref": "POL-INC-03",
+    "title": "API Outages, Bugs, and Production Incidents",
+    "rules": [
+      "HTTP 5xx spikes, webhook delivery failures, or dashboard unavailability must be triaged with request IDs, timestamps (UTC), and affected region.",
+      "Customers should check status.finopscloud.example for live incident updates.",
+      "Do not promise an exact root-cause fix ETA before Engineering confirms an incident post-mortem.",
+      "Draft-only rule: The AI assistant MUST NOT claim it has restarted a service, deployed a hotfix, or replayed failed webhooks."
+    ],
+    "sla": "30 minutes initial acknowledgment for Sev-1; 4 hours for Sev-2."
+  },
+  "escalation": {
+    "policy_ref": "POL-ESC-04",
+    "title": "Executive, Legal, Security, and High-Risk Escalations",
+    "rules": [
+      "Legal notices, GDPR/SOC2 data deletion demands, suspected account compromise, or executive churn threats must be routed immediately to Account Escalations.",
+      "Acknowledge the seriousness calmly without admitting legal liability or making unauthorized contractual promises.",
+      "Draft-only rule: The AI assistant MUST NOT claim it has terminated a contract, deleted customer data, or issued legal confirmation."
+    ],
+    "sla": "Immediate handoff to on-call Escalation Manager (within 1 hour)."
+  }
+}
