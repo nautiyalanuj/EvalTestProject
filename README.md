@@ -56,7 +56,7 @@ Incoming Customer Ticket
 
 | Role | Model | Why |
 | :--- | :--- | :--- |
-| **System-One Decision Model** | **`Microsoft-Decision-1.1`** deployed in Azure AI Foundry *(recommended deployment name: `Decision-1.1` — see FAQ)* | Native `noul` / `choice` / `score` primitives, calibrated probabilities, ~1s latency, ~3 output tokens, near-zero run-to-run flip rate. |
+| **System-One Decision Model** | **`Microsoft-Decision-1.1`** deployed in Azure AI Foundry *(name the deployment `Decision-1.1`, since Azure blocks the reserved word `Microsoft`)* | Native `noul` / `choice` / `score` primitives, calibrated probabilities, ~1s latency, ~3 output tokens, near-zero run-to-run flip rate. |
 | **Specialist Writer LLM** | **`deepseek-chat`** (DeepSeek-V3) | Fast, inexpensive, strong JSON adherence for drafting replies. |
 | **Generative LLM-as-a-Judge** | **`gemini-3.8-flash`** (Google AI Studio) | Different model family from the generator to avoid self-preference bias when benchmarking against `Decision-1.1`. |
 
@@ -167,7 +167,85 @@ The GitHub Actions workflow at [`.github/workflows/ai-evals.yml`](./.github/work
 
 ---
 
-## 5. Frequently Asked Questions (FAQ)
+## 5. Maintainability & Extensibility Playbook
+
+An AI application is not a one-time build—it is a living system where prompts, models, policies, and customer behavior evolve continuously. Here is the exact playbook for maintaining and extending this workflow safely:
+
+| Change Scenario | Exact Files to Touch | Verification Steps |
+| :--- | :--- | :--- |
+| **1. Production bug or new edge case found** | Append 1 JSON line to `data/golden_dataset.jsonl` with `"slice": "regression"` (scrubbed of real PII). | Run `--mode compare-v1-v2` → confirm the new case fails (reproduces bug) → fix `src/support_desk/prompts.py` or `guardrails.py` → re-run `--ci-gate` to prove the bug is fixed with zero regressions across existing slices. |
+| **2. Company policy or SLA changes** *(e.g. refund window changes from 30 → 14 days)* | Update the rule in `data/policies.json` (no code changes needed). | Update affected test cases in `data/golden_dataset.jsonl` / `data/calibration_set.jsonl` and run `--mode all --ci-gate`. |
+| **3. Swapping or upgrading an LLM** *(e.g. DeepSeek-V3 → a newer model or Azure OpenAI)* | Change `LLM_PROVIDER` / model name in `.env` (or CI repo variables). **Zero workflow or eval code changes.** | Run `--mode compare-v1-v2 --ci-gate` and compare the new `reports/latest_scorecard.md` (accuracy, policy citations, P95 latency, cost) against the previous baseline before switching production traffic. |
+| **4. Adding a new routing lane** *(e.g. `integrations`)* | 1. Add policy block in `data/policies.json`<br>2. Add lane to `AllowedLanes` in `src/support_desk/models.py`<br>3. Add option + description to `DECISION_TRIAGE_QUESTIONS["route_lane"]` in `src/support_desk/prompts.py`<br>4. Add 5–10 labeled tickets to `data/golden_dataset.jsonl` | Run `uv run pytest` + `--mode all --ci-gate`, and inspect the updated Confusion Matrix in `latest_scorecard.md` to ensure the new lane does not overlap with existing lanes (keep total lanes between 3–7 per Handbook Ch. 11.3). |
+| **5. Tuning guardrail strictness** *(too many false blocks or missed attacks)* | Adjust `THRESHOLD_*` env vars in `.env` (or Azure App Configuration / Key Vault). | Run `--mode sweep` to inspect the updated Precision/Recall/F1 curve, pick the new operating point, and re-verify `--ci-gate`. |
+| **6. Prompt iteration & versioning** | Keep `SPECIALIST_PROMPT_V2` stable while testing a new `SPECIALIST_PROMPT_V3` in `src/support_desk/prompts.py` (treat prompts like versioned code in Git). | Benchmark `v2` vs `v3` head-to-head on the full `golden_dataset.jsonl` + calibrated judges before promoting `v3`. |
+| **7. Judge model upgrade or rubric edit** | Update `BRAND_VOICE_JUDGE_PROMPT` or `DECISION_JUDGE_QUESTIONS` in `src/support_desk/prompts.py`. | **Always** re-run `--mode calibrate` on `data/calibration_set.jsonl` to confirm human agreement stays ≥90% and flip rate stays low. |
+
+---
+
+## 6. Production Deployment & What Happens After Production (Day 2+ Operations)
+
+Traditional software spends ~80% of its effort *before* launch. AI systems flip this (**The 80/20 Flip**, Handbook Ch. 6.1): building v1 is fast, and **80% of the real engineering happens after production launch** through **CC/CD** (*Continuous Calibration / Continuous Development*).
+
+### A. How This System Gets Deployed in Production
+
+```text
+                         ┌────────────────────────────────────────────────────────────┐
+                         │                LIVE PRODUCTION REQUEST PATH                │
+                         │                                                            │
+Customer Ticket ────────►│  FastAPI / Azure Container Apps (src/support_desk/)        │
+(Zendesk / Intercom /    │   1. Code Guardrails (HTML strip + PII redact, <1ms)       │
+ Webhook)                │   2. Azure AI Foundry — Decision-1.1 (Auth via Entra ID)   │
+                         │      └─ Blocks injection / redirects out-of-scope / routes │
+                         │   3. Specialist LLM (DeepSeek / Azure OpenAI)              │
+                         │   4. Output Guardrail (Schema + Decision-1.1 action check) │
+                         └───────────────┬────────────────────────────┬───────────────┘
+                                         │                            │
+                         Draft reply (or human fallback)      Structured Trace Log
+                         sent to Support Agent Queue          (OpenTelemetry -> Blob /
+                                                               App Insights / Phoenix)
+                                                                      │
+                         ┌────────────────────────────────────────────▼───────────────┐
+                         │             POST-PRODUCTION EVAL & CC/CD LOOP              │
+                         │                                                            │
+                         │  A. Async Online Evals (Cron / Queue Worker)               │
+                         │     • Score 5–10% sample of live traffic + 100% of blocks  │
+                         │     • Run Code Evals + calibrated Decision-1.1 Judge       │
+                         │     • Alert on drift (e.g. Good% drops, blocks spike 1→5%) │
+                         │                                                            │
+                         │  B. Weekly Human Spot-Check (5–10% of sampled traces)      │
+                         │     • Catch unknown-unknown failure modes                  │
+                         │                                                            │
+                         │  C. Traces -> Golden Dataset (Regression Flywheel)         │
+                         │     • Scrub PII -> add failing traces to golden_dataset    │
+                         │     • Fix prompt/guardrail -> PR runs CI Gate (--ci-gate)  │
+                         │     • Shadow / Canary rollout (10% -> 50% -> 100%)         │
+                         └────────────────────────────────────────────────────────────┘
+```
+
+**Production infrastructure checklist:**
+1. **App Hosting:** Wrap `SupportDeskWorkflow` (`src/support_desk/workflow.py`) in a lightweight HTTP API (e.g., **FastAPI** deployed on **Azure Container Apps** or **Azure App Service**).
+2. **Decision Model Hosting:** **`Microsoft-Decision-1.1`** runs as a managed serverless/standard deployment in **Azure AI Foundry** (`Decision-1.1`).
+3. **Secrets & Identity:** Never store `.env` in prod. Use **Azure Managed Identity (`USE_AZURE_DEFAULT_CREDENTIAL=true`)** for Foundry and **Azure Key Vault** for external API keys (`DEEPSEEK_API_KEY`, `GEMINI_API_KEY`).
+4. **Telemetry & Trace Logging:** Log every request's `WorkflowResult` (sanitized input, `p_injection`, `p_in_scope`, `route_confidence`, `predicted_lane`, `p_action_violation`, guardrail events, latencies, prompt version, model version) to **Azure Application Insights / Log Analytics** (or Arize Phoenix / Langfuse). **Never log unredacted PII.**
+5. **Clear Runtime Boundary:**
+   - **Guardrails run inline** on 100% of live requests (they intervene in real time).
+   - **Evals run offline / asynchronously** (they never add latency to customer requests; they measure system health and gate releases).
+
+### B. How Evals Are Used *After* Production Launch (Day 2+ Cadence)
+
+| Cadence | Activity | What It Catches & Produces |
+| :--- | :--- | :--- |
+| **Every PR (CI/CD)** | GitHub Actions runs `pytest` + `run_evals --ci-gate` against the growing `golden_dataset.jsonl`. | Blocks regressions before merge (e.g., a prompt tweak that breaks `POL-*` citations or leaks an action claim). |
+| **Hourly / Daily (Async Online Evals)** | A background job samples 5–10% of live production traces (plus 100% of guardrail blocks & human fallbacks) and scores them with Tier 1 code evals + calibrated `Decision-1.1` Judge. | Detects **silent production drift** early—for example, if guardrail blocks jump from 1% → 5%, `human_fallback` spikes after a product launch, or `Good %` drops after a silent upstream model update. |
+| **Weekly (Human Spot-Check)** | Domain experts review 20–30 sampled live traces (especially cases where support agents heavily edited the AI's draft). | Surfaces **brand-new failure modes** that existing evals don't test yet, plus gives free real-world signal (*human edit distance* = implicit quality score). |
+| **Continuous (Traces → Dataset Flywheel)** | Failing or heavily-edited production traces are scrubbed of PII and added to `data/golden_dataset.jsonl` (`"slice": "regression"`). | Turns every production incident into a permanent regression test so the same failure never recurs. |
+| **Before Every Major Rollout (Shadow → Canary)** | 1. Pass offline `--ci-gate`<br>2. **Shadow Mode:** Run the new prompt/model in parallel on live traffic (discarding output, logging scores) and compare against prod<br>3. **Canary:** Route 10% → 50% → 100% traffic while watching live eval & latency dashboards. | Turns prompt rewrites and model swaps from risky gambles into controlled, reversible experiments. |
+| **Quarterly (or On-Change) Recalibration** | Re-run `--mode calibrate` on `data/calibration_set.jsonl` (adding 10–20 fresh production drafts). | Guarantees your `Decision-1.1` / LLM Judge still agrees ≥90% with humans as product voice and models evolve (Handbook Ch. 8.7). |
+
+---
+
+## 7. Frequently Asked Questions (FAQ)
 
 ### Q1. Why do we build a 4-stage flow instead of just sending tickets straight to one LLM?
 In production, a single raw prompt breaks in 4 predictable ways: (1) users paste sensitive PII or attempt prompt injections, (2) off-topic requests burn LLM tokens, (3) one prompt holding every department's policy gets confused—whereas a **Router + Specialist** keeps each prompt narrow and hands uncertain tickets to humans, and (4) generative LLMs sometimes falsely claim they executed a write action (*"I refunded your card!"*). Using cheap code first, a fast Decision Model second, a Specialist LLM third, and an output safety gate fourth gives you speed, lower cost, and defense-in-depth.
@@ -190,16 +268,6 @@ Running `uv run python -m evals.run_evals --mode all` executes the eval suite an
 Unlike deterministic code (`2 + 2 == 4`), LLMs are probabilistic—improving Billing instructions can silently degrade Security Escalations. Run evals:
 1. On every prompt, policy, or guardrail edit (`--mode compare-v1-v2 --ci-gate`),
 2. Before upgrading or swapping any model,
-3. Whenever you edit a judge prompt/model or once per quarter (`--mode calibrate`), and
-4. Automatically in CI/CD on pull requests (`.github/workflows/ai-evals.yml`).
-
-### Q6. Why is `OPENAI_COMPAT_API_KEY` in `.env.example` if we aren't using OpenAI?
-You do **not** need an OpenAI key. Many model servers (Ollama, vLLM, Azure OpenAI, Groq, Together, DeepSeek) implement the standard `/v1/chat/completions` HTTP format. `OPENAI_COMPAT_*` is just an optional blank slot so you can plug in a local Ollama/vLLM server later without writing new Python code. Leave those lines blank when using DeepSeek + Gemini + Azure Foundry.
-
-### Q7. Why did Azure AI Foundry reject deployment name `Microsoft-Decision-1.1`?
-Azure Resource Manager blocks reserved words like `Microsoft` in custom deployment names (`ContainsReservedWord`). Keep the catalog **Model** as `Microsoft-Decision-1.1`, set the **Deployment name** to a custom alias such as **`Decision-1.1`**, and put that exact deployment name in `AZURE_FOUNDRY_MODEL` inside `.env`.
-
-### Q8. How are Code Evals, Decision Models, and Guardrails different?
-- **Code-Based Evals (60–70% of suite):** Free, instant Python checks for crisp facts (JSON schema, exact routing match, `POL-*` citation, PII regex).
-- **Calibrated Judge / Decision Model Evals (20–30%):** Semantic scoring for tone, negation-aware action checks, and groundedness.
-- **Guardrails vs. Evals:** *Evals measure offline* across a dataset to guide releases; *guardrails intervene in real time* on every live customer request to block or redirect unsafe inputs/outputs.
+3. Continuously on sampled live production traces (async online evals),
+4. Whenever you edit a judge prompt/model or once per quarter (`--mode calibrate`), and
+5. Automatically in CI/CD on pull requests (`.github/workflows/ai-evals.yml`).
