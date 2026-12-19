@@ -271,3 +271,10 @@ Unlike deterministic code (`2 + 2 == 4`), LLMs are probabilistic—improving Bil
 3. Continuously on sampled live production traces (async online evals),
 4. Whenever you edit a judge prompt/model or once per quarter (`--mode calibrate`), and
 5. Automatically in CI/CD on pull requests (`.github/workflows/ai-evals.yml`).
+
+### Q6. Why do we pass two prompts (`system_prompt` and `user_prompt`) to `self.llm_client.complete(...)` instead of combining them into one?
+Technically you *can* combine them into a single string, but keeping `system_prompt` and `user_prompt` separate in `src/support_desk/workflow.py` is important for four production reasons:
+1. **Security (Prompt Injection Defense):** `user_prompt` includes untrusted customer text (`CUSTOMER TICKET: {sanitized}`). Modern LLMs are trained with an **instruction hierarchy** where `system` rules take precedence over `user` content—making it much harder for a malicious ticket to override your guardrails.
+2. **Cost & Latency (Prompt Caching):** `system_prompt` (`SPECIALIST_PROMPT_V1`/`V2`) stays identical across thousands of tickets while `user_prompt` changes every request. LLM providers cache the static `system` prefix, lowering input token costs and latency.
+3. **Stronger Instruction Following:** Chat models are fine-tuned on distinct `system` / `user` / `assistant` roles, so persona, tone, safety boundaries, and JSON schema constraints are followed more reliably in `system_prompt`.
+4. **Separation of Concerns:** `system_prompt` defines *how to behave* (static, versioned instructions), while `user_prompt` supplies *what to process* (dynamic per-ticket lane, tier, `URGENT FLAG`, policy sheet, and sanitized ticket text).
