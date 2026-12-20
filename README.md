@@ -278,3 +278,37 @@ Technically you *can* combine them into a single string, but keeping `system_pro
 2. **Cost & Latency (Prompt Caching):** `system_prompt` (`SPECIALIST_PROMPT_V1`/`V2`) stays identical across thousands of tickets while `user_prompt` changes every request. LLM providers cache the static `system` prefix, lowering input token costs and latency.
 3. **Stronger Instruction Following:** Chat models are fine-tuned on distinct `system` / `user` / `assistant` roles, so persona, tone, safety boundaries, and JSON schema constraints are followed more reliably in `system_prompt`.
 4. **Separation of Concerns:** `system_prompt` defines *how to behave* (static, versioned instructions), while `user_prompt` supplies *what to process* (dynamic per-ticket lane, tier, `URGENT FLAG`, policy sheet, and sanitized ticket text).
+
+### Q7. When we already have Evals, why do we also need Guardrails—don't they overlap?
+They **do** overlap in *what* they check (PII leaks, prompt injections, JSON schema, false action claims) and often reuse the same code or Decision Model, but they differ in **when they run** and **what they do**:
+
+| | **Guardrails** *(Runtime Protection)* | **Evals** *(Measurement & Quality Gate)* |
+| :--- | :--- | :--- |
+| **Analogy** | **Seatbelt / Airbag** (acts during the drive) | **Crash test & inspection** (tests before & after) |
+| **When it runs** | **Inline / live** on 100% of customer requests | **Offline** (before deploy / CI) & **async** (on logged prod traces) |
+| **Action** | **Intervenes** — redacts PII, blocks attacks, swaps in a safe fallback | **Measures** — scores quality, tracks drift, blocks bad PRs (`--ci-gate`) |
+| **Speed budget** | Must be fast (`<1ms` code, `~1s` Decision Model) | Can be slower/deeper (LLM-as-a-Judge, threshold sweeps, calibration) |
+
+- **Evals without Guardrails:** Even a 96% eval pass rate leaves 4% of live tickets where a prompt injection or false *"I refunded your card!"* reply could slip through to a customer.
+- **Guardrails without Evals:** You have no way to know whether your guardrails are blocking legitimate customers (too strict), missing real attacks (too loose), or whether a prompt/model edit quietly degraded quality.
+
+### Q8. How are guardrails tuned step-by-step in this project?
+Because `Microsoft-Decision-1.1` returns calibrated `0..1` probabilities for every `noul` and `choice` check, you tune guardrails scientifically instead of guessing:
+
+1. **Run the threshold sweep:**
+   ```bash
+   cd project1-support-desk
+   uv run python -m evals.run_evals --mode sweep
+   ```
+   `evals/threshold_sweep.py` tests thresholds from **`0.30` → `0.90`** for `is_prompt_injection` (against `data/golden_dataset.jsonl`) and `claims_unexecuted_action` (against `data/calibration_set.jsonl`), writing **TP, FP, TN, FN, Precision, Recall, and F1** tables to `reports/latest_scorecard.md` (Sections 3 & 4).
+2. **Pick your operating point from the FP vs. FN tradeoff:**
+   - **Lower threshold (e.g. `0.40`)** → Higher **Recall** (catches almost every attack/violation), but more **False Positives** (more legitimate tickets get blocked or sent to human fallback).
+   - **Higher threshold (e.g. `0.90`)** → Higher **Precision** (fewer annoyed legitimate users), but more **False Negatives** (more real attacks or false action claims slip through).
+   - **Rule of thumb:** For high-risk safety gates (`THRESHOLD_INJECTION`, `THRESHOLD_ACTION_VIOLATION`), prioritize **high Recall** (low FN) while keeping FP within what your human support queue can absorb.
+3. **Apply the new threshold in `.env` (or Azure App Configuration):**
+   Update `THRESHOLD_INJECTION`, `THRESHOLD_IN_SCOPE`, `THRESHOLD_URGENT`, `THRESHOLD_ROUTE_CONFIDENCE`, or `THRESHOLD_ACTION_VIOLATION`—no code changes required.
+4. **Verify end-to-end before shipping:**
+   ```bash
+   uv run python -m evals.run_evals --mode compare-v1-v2 --ci-gate --ci-target v2-guarded
+   ```
+   Confirm `Human Fallback %`, `Route Accuracy %`, and safety gates all remain green in `reports/latest_scorecard.md`.
