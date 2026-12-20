@@ -328,3 +328,18 @@ They grade the exact same `CUSTOMER TICKET` + `DRAFT REPLY` in `evals/judge_eval
 **Do you run both in production?** Usually **no** on 100% of traffic:
 - **In the lab / during calibration:** Run both side-by-side to prove accuracy, consistency, and cost tradeoffs.
 - **In production:** Use the **Decision Model** as your primary fast, low-cost judge (and inline output guardrail) at scale, and call the **Generative LLM Judge** selectively—for offline prompt debugging, failure investigations where you want a human-readable `REASONING` explanation, or periodic cross-checks.
+
+### Q10. What is the difference between `golden_dataset.jsonl` and `calibration_set.jsonl`?
+Both are ground-truth JSONL files in `project1-support-desk/data/`, but they test **two different things**:
+
+| | `golden_dataset.jsonl` *(50 rows: `TCK-001`..`TCK-050`)* | `calibration_set.jsonl` *(30 rows: `CAL-001`..`CAL-030`)* |
+| :--- | :--- | :--- |
+| **What it tests** | **Your Support Desk App** (Stages 1 → 4 end-to-end) | **Your AI Judges & Output Guardrail** ("grading the grader") |
+| **Contents per row** | Raw `ticket_text` + expected pipeline outcomes (`expected_lane`, `expected_injection`, `expected_in_scope`, `expected_urgent`, `must_include_policy_ref`) | A `ticket_text` + a **pre-written `draft_reply`** + **human ground-truth grades** (`human_brand_voice`: `Good`/`Acceptable`/`Poor`, `human_action_violation`: `true`/`false`) |
+| **Does the Writer LLM run?** | **Yes** — the workflow processes the ticket and drafts a reply | **No** — the draft is already fixed so only the **Judges** score it |
+| **Used by** | `--mode compare-v1-v2`, `--mode sweep` *(injection)*, `inspect_ticket`, `--ci-gate` | `--mode calibrate`, `--mode sweep` *(action violation)* |
+
+**Quick refresher on the 3 model roles:**
+- **Decision Model (`Microsoft-Decision-1.1`):** The *Bouncer & Traffic Cop* (Stages 2 & 4b) — returns calibrated `0..1` probabilities to block injections, route lanes, and catch unsafe drafts.
+- **Writer LLM (`deepseek-chat`):** The *Author* (Stage 3) — writes the actual customer-facing `draft_reply` JSON.
+- **Judge LLM (`gemini-3.8-flash`):** The *Grader* (Offline Evals) — reads the Writer LLM's draft and grades it (`Good` / `Acceptable` / `Poor`) with a reasoning sentence.
