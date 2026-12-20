@@ -312,3 +312,19 @@ Because `Microsoft-Decision-1.1` returns calibrated `0..1` probabilities for eve
    uv run python -m evals.run_evals --mode compare-v1-v2 --ci-gate --ci-target v2-guarded
    ```
    Confirm `Human Fallback %`, `Route Accuracy %`, and safety gates all remain green in `reports/latest_scorecard.md`.
+
+### Q9. Why do both the Decision Model Judge and Generative LLM Judge grade the same input, and do we need two judges in production?
+They grade the exact same `CUSTOMER TICKET` + `DRAFT REPLY` in `evals/judge_evals.py` on purpose: it is an **apples-to-apples benchmark** on `data/calibration_set.jsonl` so you can compare both judging approaches fairly across **Exact Agreement %**, **Cohen's κ**, **3-Run Flip Rate**, **Latency**, and **Token Cost**.
+
+| Dimension | **Decision Model Judge** (`Microsoft-Decision-1.1`) | **Generative LLM Judge** (`Gemini`) |
+| :--- | :--- | :--- |
+| **Output** | Calibrated `0..1` probabilities (`score` + `noul`) | `LABEL:` + plain-English `REASONING:` sentence |
+| **Speed & Cost** | ~1s, ~3 output tokens | ~5s, more output tokens |
+| **Consistency** | Near-zero run-to-run flip rate | Can occasionally flip on borderline cases |
+| **Best Strength** | High-volume scoring & tunable thresholds (also works inline as a guardrail) | Debugging & explainability (explains *why* a draft scored `Acceptable` or `Poor`) |
+
+*(Both are intentionally different model families from the writer LLM `DeepSeek` to avoid **self-preference bias**—a model grading its own homework.)*
+
+**Do you run both in production?** Usually **no** on 100% of traffic:
+- **In the lab / during calibration:** Run both side-by-side to prove accuracy, consistency, and cost tradeoffs.
+- **In production:** Use the **Decision Model** as your primary fast, low-cost judge (and inline output guardrail) at scale, and call the **Generative LLM Judge** selectively—for offline prompt debugging, failure investigations where you want a human-readable `REASONING` explanation, or periodic cross-checks.
