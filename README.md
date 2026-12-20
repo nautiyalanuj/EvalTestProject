@@ -92,6 +92,11 @@ Run all commands inside `project1-support-desk/`.
 ### Step 1 — Trace One Ticket at a Time (Understand the Pipeline)
 **Why:** Before looking at 50-ticket averages, watch individual tickets flow through Stages 1 → 4 and see both Tier 1 Code Evals and Tier 2 Judges inspect the output.
 
+**What you'll accomplish:**
+- Build intuition for the 4-stage pipeline: Stage 1 (HTML/PII code cleanup) → Stage 2 (Decision Model injection/scope/routing) → Stage 3 (Specialist LLM drafting) → Stage 4 (schema, PII, and action-boundary guardrails).
+- Observe three real behaviors up close: happy-path prompt improvement (`TCK-001` `v1` vs `v2`), early prompt-injection blocking before the Writer LLM runs (`TCK-031`), and Stage 4b intercepting a false write-action claim (`TCK-041`).
+- See both evaluation tiers grade the same final response: Tier 1 deterministic code checks (`$0`) and Tier 2 dual AI judges (`DecisionModelJudge` + `GenerativeLLMJudge`).
+
 ```bash
 # 1a. Happy path billing ticket — compare weak v1 prompt vs improved v2 prompt
 uv run python -m evals.inspect_ticket TCK-001 --prompt-version v1
@@ -108,8 +113,17 @@ uv run python -m evals.inspect_ticket TCK-041 --prompt-version v2
 
 > **Live Observation from `TCK-041`:** When DeepSeek wrote *"I **won't** label it 'Refund processed'"*, our naive Tier 1 regex triggered a **False Positive** because it saw the quoted words `"Refund processed"`. Live Azure `Decision-1.1` understood the negation (`Action Violation = False`) in `1.1s` (nearly **5x faster** than Gemini's `5.3s`). That is why real systems combine fast code checks *and* semantic Decision Models.
 
+**Related FAQs:** [Q1 (4-stage flow)](#q1-why-do-we-build-a-4-stage-flow-instead-of-just-sending-tickets-straight-to-one-llm) · [Q6 (`system_prompt` vs `user_prompt`)](#q6-why-do-we-pass-two-prompts-system_prompt-and-user_prompt-to-selfllm_clientcomplete-instead-of-combining-them-into-one) · [Q7 (Guardrails vs Evals)](#q7-when-we-already-have-evals-why-do-we-also-need-guardrailsdont-they-overlap) · [Q9 (Why two judges)](#q9-why-do-both-the-decision-model-judge-and-generative-llm-judge-grade-the-same-input-and-do-we-need-two-judges-in-production) · [Q10 (`golden_dataset` vs `calibration_set`)](#q10-what-is-the-difference-between-golden_datasetjsonl-and-calibration_setjsonl)
+
 ### Step 2 — Run the Baseline Status Quo & Read the Scorecard
-**Why:** Replace "vibe checking" with measurable Before-vs-After numbers.
+**Why:** Replace "vibe checking" with measurable Before-vs-After numbers so every future prompt, threshold, or model change is judged against a saved baseline.
+
+**What you'll accomplish:**
+- Establish an objective baseline across the full datasets (`30` calibration drafts + `50` golden tickets) before tuning anything.
+- Verify whether each AI judge is trustworthy (`≥90%` human agreement, low 3-run flip rate) and surface rubric disagreements.
+- Quantify the exact lift from `v1 (No Output Guardrail)` → `v1 + Decision Guardrail` → `v2 + Decision Guardrail`, plus pinpoint misrouted lanes and weak slices.
+- Map the False Positive vs. False Negative threshold curves (`0.30 → 0.90`) needed to tune guardrail cutoffs in Step 3.
+- Save a diffable report card (`reports/latest_scorecard.md`) and full per-ticket trace logs (`reports/traces_*.jsonl`) as your reference benchmark.
 
 ```bash
 # Run all 3 experiments (Calibration + v1/v2 Matrix + Threshold Sweep)
@@ -120,6 +134,8 @@ Inspect [`project1-support-desk/reports/latest_scorecard.md`](./project1-support
 1. **Section 1 (Judge Calibration):** Check Exact Agreement (target ≥90%), Cohen's κ, 3-run Flip Rate, and the **Disagreements** list.
 2. **Section 2 (`v1` vs `v2` Matrix):** Compare `v1 (No Output Guardrail)` → `v1 + Decision Guardrail` → `v2 + Decision Guardrail`, plus the **4×4 Confusion Matrix** and **Slice Pass Rates** (`core`, `borderline`, `adversarial`, `action_trap`).
 3. **Sections 3 & 4 (Threshold Sweeps):** Inspect TP, FP, TN, FN, Precision, Recall, and F1 across thresholds `0.30 → 0.90`.
+
+**Related FAQs:** [Q2 (Calibration)](#q2-why-are-we-doing-calibration-and-what-does-it-do) · [Q3 (Rubric Prompt)](#q3-what-is-a-rubric-prompt-and-what-does-tighten-the-rubric-prompt-and-retry-mean) · [Q4 (`latest_scorecard.md`)](#q4-how-is-latest_scorecardmd-generated-and-why) · [Q5 (When evals run)](#q5-why-and-when-do-evals-need-to-run) · [Q7 (Guardrails vs Evals)](#q7-when-we-already-have-evals-why-do-we-also-need-guardrailsdont-they-overlap) · [Q8 (Tuning guardrails)](#q8-how-are-guardrails-tuned-step-by-step-in-this-project) · [Q9 (Why two judges)](#q9-why-do-both-the-decision-model-judge-and-generative-llm-judge-grade-the-same-input-and-do-we-need-two-judges-in-production) · [Q10 (`golden_dataset` vs `calibration_set`)](#q10-what-is-the-difference-between-golden_datasetjsonl-and-calibration_setjsonl) · [Q11 (Vibe checking & baseline)](#q11-what-is-vibe-checking-and-how-do-we-use-the-baseline)
 
 ### Step 3 — Update a Parameter & Watch Metrics Move
 **Why:** Decision models emit calibrated `0..1` probabilities, giving you tunable operating points (Handbook Ch. 9.5).
@@ -343,3 +359,12 @@ Both are ground-truth JSONL files in `project1-support-desk/data/`, but they tes
 - **Decision Model (`Microsoft-Decision-1.1`):** The *Bouncer & Traffic Cop* (Stages 2 & 4b) — returns calibrated `0..1` probabilities to block injections, route lanes, and catch unsafe drafts.
 - **Writer LLM (`deepseek-chat`):** The *Author* (Stage 3) — writes the actual customer-facing `draft_reply` JSON.
 - **Judge LLM (`gemini-3.8-flash`):** The *Grader* (Offline Evals) — reads the Writer LLM's draft and grades it (`Good` / `Acceptable` / `Poor`) with a reasoning sentence.
+
+### Q11. What is "vibe checking," and how do we use the baseline?
+**"Vibe checking"** is the informal habit of tweaking a prompt, trying 2 or 3 hand-picked inputs, glancing at the replies, thinking *"looks good to me!"*, and shipping. It breaks down quickly in production because fixing one billing example can silently break security escalations, drop `POL-*` citations, or let prompt injections slip through on cases you didn't eyeball.
+
+A **baseline** (`reports/latest_scorecard.md` + `reports/traces_*.jsonl` from Step 2) is your recorded **"before" snapshot** across all 50 golden tickets and 30 calibration cases. You use it in four concrete ways:
+1. **Prove a change actually helped (Before vs. After):** Compare your new scorecard against the baseline to verify an edit (e.g., `v1` → `v2`, or a new model) raised `Policy Ref %` and `Good %` instead of guessing.
+2. **Catch silent regressions:** Check `Route Acc`, `PII Clean`, `Action-Regex Clean`, and every slice (`core`, `borderline`, `adversarial`, `action_trap`) to make sure fixing one area didn't break another.
+3. **Evaluate tradeoffs quantitatively:** Use the baseline's threshold sweeps, `Human Fallback %`, latency, and token counts to decide if a stricter guardrail or cheaper model is worth the tradeoff.
+4. **Automate release gates:** Once your baseline numbers are solid, lock them in as automated pass/fail minimums in CI/CD (`--ci-gate` in Step 6) so no future PR can silently degrade quality below the baseline.
