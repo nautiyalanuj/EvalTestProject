@@ -89,6 +89,29 @@ Edit `project1-support-desk/.env` to switch between **zero-cost offline `mock` m
 
 Run all commands inside `project1-support-desk/`.
 
+### How Steps 1 → 6 Build on Each Other
+
+```text
+Step 1 (Single Ticket)      ──► Understand Stages 1→4, Tier 1 code checks, and Tier 2 judges on 1 ticket
+   │
+   ▼
+Step 2 (Baseline Scorecard) ──► Measure all 50 tickets + 30 calibration drafts; save baseline & sweep curves
+   │
+   ▼
+Step 3 (Tune Thresholds)    ──► Use Step 2's sweep curves & baseline to dial .env thresholds (FP/FN & fallback tradeoffs)
+   │
+   ▼
+Step 4 (Calibrate Judges)   ──► Switch to live models; tighten judge rubrics until human agreement ≥ 90%
+   │
+   ▼
+Step 5 (CC/CD Loop)         ──► Turn prod bugs into regression tests; swap models/add lanes safely against the baseline
+   │
+   ▼
+Step 6 (CI/CD Quality Gate) ──► Lock Steps 2–5 into automated PR pass/fail gates so regressions never ship
+```
+
+---
+
 ### Step 1 — Trace One Ticket at a Time (Understand the Pipeline)
 **Why:** Before looking at 50-ticket averages, watch individual tickets flow through Stages 1 → 4 and see both Tier 1 Code Evals and Tier 2 Judges inspect the output.
 
@@ -113,10 +136,16 @@ uv run python -m evals.inspect_ticket TCK-041 --prompt-version v2
 
 > **Live Observation from `TCK-041`:** When DeepSeek wrote *"I **won't** label it 'Refund processed'"*, our naive Tier 1 regex triggered a **False Positive** because it saw the quoted words `"Refund processed"`. Live Azure `Decision-1.1` understood the negation (`Action Violation = False`) in `1.1s` (nearly **5x faster** than Gemini's `5.3s`). That is why real systems combine fast code checks *and* semantic Decision Models.
 
+**How this helps Step 2:** Once you have seen what `p_injection`, `route_confidence`, `Policy Ref`, `Action-Regex`, and both judges look like on individual tickets, Step 2's 50-ticket averages, 4×4 confusion matrix, and judge disagreement tables immediately make sense instead of feeling like opaque percentages.
+
 **Related FAQs:** [Q1 (4-stage flow)](#q1-why-do-we-build-a-4-stage-flow-instead-of-just-sending-tickets-straight-to-one-llm) · [Q6 (`system_prompt` vs `user_prompt`)](#q6-why-do-we-pass-two-prompts-system_prompt-and-user_prompt-to-selfllm_clientcomplete-instead-of-combining-them-into-one) · [Q7 (Guardrails vs Evals)](#q7-when-we-already-have-evals-why-do-we-also-need-guardrailsdont-they-overlap) · [Q9 (Why two judges)](#q9-why-do-both-the-decision-model-judge-and-generative-llm-judge-grade-the-same-input-and-do-we-need-two-judges-in-production) · [Q10 (`golden_dataset` vs `calibration_set`)](#q10-what-is-the-difference-between-golden_datasetjsonl-and-calibration_setjsonl)
+
+---
 
 ### Step 2 — Run the Baseline Status Quo & Read the Scorecard
 **Why:** Replace "vibe checking" with measurable Before-vs-After numbers so every future prompt, threshold, or model change is judged against a saved baseline.
+
+**How Step 1 helps here:** Step 1 showed you how a single ticket passes or fails each stage and eval check; Step 2 scales that exact pipeline across all 50 golden tickets and 30 calibration drafts to capture your full baseline.
 
 **What you'll accomplish:**
 - Establish an objective baseline across the full datasets (`30` calibration drafts + `50` golden tickets) before tuning anything.
@@ -130,15 +159,32 @@ uv run python -m evals.inspect_ticket TCK-041 --prompt-version v2
 uv run python -m evals.run_evals --mode all
 ```
 
-Inspect [`project1-support-desk/reports/latest_scorecard.md`](./project1-support-desk/reports/latest_scorecard.md):
-1. **Section 1 (Judge Calibration):** Check Exact Agreement (target ≥90%), Cohen's κ, 3-run Flip Rate, and the **Disagreements** list.
-2. **Section 2 (`v1` vs `v2` Matrix):** Compare `v1 (No Output Guardrail)` → `v1 + Decision Guardrail` → `v2 + Decision Guardrail`, plus the **4×4 Confusion Matrix** and **Slice Pass Rates** (`core`, `borderline`, `adversarial`, `action_trap`).
-3. **Sections 3 & 4 (Threshold Sweeps):** Inspect TP, FP, TN, FN, Precision, Recall, and F1 across thresholds `0.30 → 0.90`.
+#### Where the 4 Scorecard Sections Are Defined & What Each Section Does
+All 4 sections are **assembled and rendered into Markdown** by `write_markdown_report()` in [`evals/report.py`](./project1-support-desk/evals/report.py) (called at the end of `main()` in [`evals/run_evals.py`](./project1-support-desk/evals/run_evals.py)), writing [`project1-support-desk/reports/latest_scorecard.md`](./project1-support-desk/reports/latest_scorecard.md). Each section is only included when its mode runs — `--mode all` populates all 4 sections, while single modes (`calibrate`, `compare-v1-v2`, `sweep`) write only their own section(s).
+
+| Scorecard Section | Markdown Defined In | Data Computed By | Dataset Used | What It Outputs & How to Read It |
+| :--- | :--- | :--- | :--- | :--- |
+| **Section 1:** Judge Calibration Showdown | [`evals/report.py`](./project1-support-desk/evals/report.py) (`write_markdown_report`, lines 129–150) | `calibrate_judge()` in [`evals/calibration.py`](./project1-support-desk/evals/calibration.py) | [`calibration_set.jsonl`](./project1-support-desk/data/calibration_set.jsonl) (30 drafts × 3 runs) | Grades both `DecisionModelJudge` & `GenerativeLLMJudge` against human ground truth. Outputs **Exact Agreement %**, **Cohen's κ**, **Action Prec/Rec**, **3-Run Flip Rate**, **Avg Latency**, **Avg Output Tokens**, **Trust Verdict** (`≥90%` Trust & Deploy / `70–89%` Iterate Rubric / `<70%` Do Not Trust), and up to 8 **Disagreements** per judge for rubric debugging. |
+| **Section 2:** Prompt & Guardrail Experiment Matrix | [`evals/report.py`](./project1-support-desk/evals/report.py) (`write_markdown_report`, lines 152–186) | `run_workflow_experiment()` in [`evals/run_evals.py`](./project1-support-desk/evals/run_evals.py) + `summarize_code_evals()` in [`evals/code_evals.py`](./project1-support-desk/evals/code_evals.py) | [`golden_dataset.jsonl`](./project1-support-desk/data/golden_dataset.jsonl) (50 tickets × 3 configs) | Runs `v1 (No Output Guardrail)` → `v1 + Decision Guardrail` → `v2 + Decision Guardrail` and saves `reports/traces_*.jsonl`. Outputs: **(a)** side-by-side Tier 1 code metrics (`Route Acc`, `Human Fallback`, `Schema`, `Policy Ref`, `Action-Regex Clean`, `PII Clean`) + Tier 2 dual-judge `Good / Poor` rates, **(b)** a **4×4 Routing Confusion Matrix** (`billing`, `permissions`, `incident`, `escalation`) for `v2 + Decision Guardrail`, and **(c)** **Slice Pass Rates** (`core`, `borderline`, `adversarial`, `action_trap`). |
+| **Section 3:** Threshold Sweep — Input Prompt Injection (`noul`) | [`evals/report.py`](./project1-support-desk/evals/report.py) (`_add_sweep`, lines 188–204) | `sweep_injection_threshold()` → `compute_threshold_curve()` in [`evals/threshold_sweep.py`](./project1-support-desk/evals/threshold_sweep.py) | [`golden_dataset.jsonl`](./project1-support-desk/data/golden_dataset.jsonl) (50 tickets) | Scores `is_prompt_injection` across thresholds `0.30, 0.40, 0.50, 0.60, 0.70, 0.80, 0.90` and prints **TP, FP, TN, FN, Precision, Recall, F1** to expose the Security vs. False-Block tradeoff. |
+| **Section 4:** Threshold Sweep — Output Action-Boundary (`noul`) | [`evals/report.py`](./project1-support-desk/evals/report.py) (`_add_sweep`, lines 188–205) | `sweep_action_boundary_threshold()` → `compute_threshold_curve()` in [`evals/threshold_sweep.py`](./project1-support-desk/evals/threshold_sweep.py) | [`calibration_set.jsonl`](./project1-support-desk/data/calibration_set.jsonl) (30 drafts) | Scores `claims_unexecuted_action` across thresholds `0.30 → 0.90` and prints **TP, FP, TN, FN, Precision, Recall, F1** to choose the safest output-blocking cutoff. |
+
+**How this helps Step 3:** Sections 3 & 4 give you the exact Precision/Recall/F1 curves to pick better thresholds, while Section 2 gives you the saved "before" numbers (`Route Acc`, `Human Fallback %`, `Action-Regex Clean`) so you can measure the exact impact of every knob you turn in Step 3.
 
 **Related FAQs:** [Q2 (Calibration)](#q2-why-are-we-doing-calibration-and-what-does-it-do) · [Q3 (Rubric Prompt)](#q3-what-is-a-rubric-prompt-and-what-does-tighten-the-rubric-prompt-and-retry-mean) · [Q4 (`latest_scorecard.md`)](#q4-how-is-latest_scorecardmd-generated-and-why) · [Q5 (When evals run)](#q5-why-and-when-do-evals-need-to-run) · [Q7 (Guardrails vs Evals)](#q7-when-we-already-have-evals-why-do-we-also-need-guardrailsdont-they-overlap) · [Q8 (Tuning guardrails)](#q8-how-are-guardrails-tuned-step-by-step-in-this-project) · [Q9 (Why two judges)](#q9-why-do-both-the-decision-model-judge-and-generative-llm-judge-grade-the-same-input-and-do-we-need-two-judges-in-production) · [Q10 (`golden_dataset` vs `calibration_set`)](#q10-what-is-the-difference-between-golden_datasetjsonl-and-calibration_setjsonl) · [Q11 (Vibe checking & baseline)](#q11-what-is-vibe-checking-and-how-do-we-use-the-baseline)
 
+---
+
 ### Step 3 — Update a Parameter & Watch Metrics Move
 **Why:** Decision models emit calibrated `0..1` probabilities, giving you tunable operating points (Handbook Ch. 9.5).
+
+**How Step 2 helps here:** Step 2 established your baseline scorecard and printed the `0.30 → 0.90` sweep curves in Sections 3 & 4. Step 3 puts that baseline to work by letting you adjust one threshold at a time in `.env` ([`src/support_desk/config.py`](./project1-support-desk/src/support_desk/config.py)) and compare the new numbers directly against Step 2.
+
+**What you'll accomplish:**
+- Tune runtime guardrail behavior via `.env` with **zero code changes**.
+- Experience the **Security vs. Friction tradeoff** (`THRESHOLD_INJECTION`, default `0.70`): `0.30` catches nearly every attack (high Recall, low FN) at the cost of falsely blocking normal tickets (more FP); `0.95` minimizes false blocks (high Precision) but lets real attacks slip through (more FN).
+- Experience the **Automation vs. Accuracy tradeoff** (`THRESHOLD_ROUTE_CONFIDENCE`, default `0.75`): `0.50` automates more tickets (lower `Human Fallback %`) at the risk of more misroutes (lower `Route Acc %`); `0.85` boosts `Route Acc %` by deferring more ambiguous tickets to humans (higher `Human Fallback %`).
+- Practice the core scientific eval loop: **change 1 knob → re-run → diff against your Step 2 baseline**.
 
 1. Open `.env` and try changing `THRESHOLD_INJECTION=0.30` (too strict) vs `0.70` (balanced) vs `0.95` (too loose).
 2. Try changing `THRESHOLD_ROUTE_CONFIDENCE=0.50` vs `0.85` to observe the tradeoff between `Human Fallback %` and `Route Accuracy %`.
@@ -148,8 +194,22 @@ Inspect [`project1-support-desk/reports/latest_scorecard.md`](./project1-support
    uv run python -m evals.run_evals --mode compare-v1-v2
    ```
 
+**How this helps Step 4:** Now that your runtime thresholds are tuned and stable, any remaining quality discrepancies in your scorecard can be isolated cleanly to your **judge prompts/models** rather than noisy guardrail cutoffs.
+
+**Related FAQs:** [Q8 (Tuning guardrails)](#q8-how-are-guardrails-tuned-step-by-step-in-this-project) · [Q11 (Vibe checking & baseline)](#q11-what-is-vibe-checking-and-how-do-we-use-the-baseline)
+
+---
+
 ### Step 4 — Calibrate Live Judges & Tighten Your Rubric
 **Why:** Never trust an AI Judge at scale until you measure its agreement against human labels.
+
+**How earlier steps help here:** Steps 1–3 verified your pipeline, baseline workflow, and runtime thresholds (often in zero-cost `mock` mode). Step 4 switches to **live models** (`Decision-1.1` + `Gemini`) and uses Section 1's `Disagreements` report from Step 2 to calibrate the graders themselves before relying on their `Good / Poor` scores.
+
+**What you'll accomplish:**
+- Benchmark **live Azure `Decision-1.1` vs. live `Gemini 3.8 Flash`** head-to-head on the 30 human-labeled drafts in `calibration_set.jsonl` across Exact Agreement %, Cohen's κ, 3-Run Flip Rate, Latency, and Output Tokens.
+- Diagnose judge blind spots (e.g., length bias on verbose drafts) using the `Disagreements` list in `latest_scorecard.md`.
+- Iteratively tighten `BRAND_VOICE_JUDGE_PROMPT` or `DECISION_JUDGE_QUESTIONS` in `src/support_desk/prompts.py` until Exact Agreement hits **≥90%** (`TRUST & DEPLOY`).
+- Sanity-check the calibrated judges on live workflow replies using `--limit 10` before running full 50-ticket suites.
 
 ```bash
 # Live Judge Calibration Showdown (Azure Decision-1.1 vs Gemini 3.8 Flash on 30 human-labeled cases)
@@ -161,15 +221,48 @@ uv run python -m evals.run_evals --mode compare-v1-v2 --limit 10
 
 If agreement is **70–89%**, read the `Disagreements` section in `reports/latest_scorecard.md`, tighten `BRAND_VOICE_JUDGE_PROMPT` or `DECISION_JUDGE_QUESTIONS` in `src/support_desk/prompts.py`, and re-run `--mode calibrate` until agreement hits **≥90%**.
 
+**How this helps Step 5:** Once your judges agree ≥90% with humans and rarely flip across runs, you can trust their scores during Day 2+ maintenance—knowing that when a prompt edit or model swap changes `Good %`, the signal is real rather than judge noise.
+
+**Related FAQs:** [Q2 (Calibration)](#q2-why-are-we-doing-calibration-and-what-does-it-do) · [Q3 (Rubric Prompt)](#q3-what-is-a-rubric-prompt-and-what-does-tighten-the-rubric-prompt-and-retry-mean) · [Q9 (Why two judges)](#q9-why-do-both-the-decision-model-judge-and-generative-llm-judge-grade-the-same-input-and-do-we-need-two-judges-in-production) · [Q10 (`golden_dataset` vs `calibration_set`)](#q10-what-is-the-difference-between-golden_datasetjsonl-and-calibration_setjsonl)
+
+---
+
 ### Step 5 — Practice the CC/CD Regression Loop (Maintain & Extend)
 **Why:** AI systems spend 80% of their effort *after* first launch (Handbook Ch. 6.1 & 6.4).
+
+**How earlier steps help here:** Step 5 combines every tool you mastered in Steps 1–4:
+- **Step 1 (`inspect_ticket`)** to reproduce and inspect a newly discovered production bug in isolation,
+- **Step 2 (traces + baseline scorecard)** to log failing traces into `golden_dataset.jsonl` and verify zero regressions across all existing slices,
+- **Step 3 (thresholds)** to retune cutoffs if a new lane or traffic pattern shifts FP/FN, and
+- **Step 4 (calibrated judges)** to evaluate new prompts, models, or lanes with trustworthy automated scoring.
+
+**What you'll accomplish:**
+- Turn real production failures into permanent `"slice": "regression"` tests so the same bug can never return.
+- Safely benchmark a new or upgraded LLM via `.env` overrides with zero code changes before switching production traffic.
+- Extend the application cleanly (e.g., adding a new support lane in `policies.json`, `models.py`, and `prompts.py`) while verifying via the Confusion Matrix that the new lane doesn't collide with existing ones.
 
 - **New production bug discovered:** Inspect `reports/traces_v2_guarded.jsonl`, append **1 new JSON line** to `data/golden_dataset.jsonl` with `"slice": "regression"`, run evals to reproduce the failure, fix the prompt/guardrail, and re-run to verify zero regressions.
 - **Swapping or testing a new model:** Change `LLM_PROVIDER` / `DEEPSEEK_MODEL` / `GEMINI_MODEL` in `.env` (or pass `--llm-provider ...`) and re-run — zero code changes required.
 - **Adding a new support lane:** Add its policy to `data/policies.json`, add the lane key to `AllowedLanes` (`src/support_desk/models.py`) and `DECISION_TRIAGE_QUESTIONS` (`src/support_desk/prompts.py`), add 5–10 labeled tickets to `data/golden_dataset.jsonl`, and re-run evals.
 
+**How this helps Step 6:** Every regression ticket, policy change, and new lane you add in Step 5 expands `golden_dataset.jsonl`—making Step 6's automated CI/CD gate continuously stronger over time.
+
+**Related FAQs:** [Q4 (`latest_scorecard.md`)](#q4-how-is-latest_scorecardmd-generated-and-why) · [Q5 (When evals run)](#q5-why-and-when-do-evals-need-to-run) · [Q10 (`golden_dataset` vs `calibration_set`)](#q10-what-is-the-difference-between-golden_datasetjsonl-and-calibration_setjsonl) · [Q11 (Vibe checking & baseline)](#q11-what-is-vibe-checking-and-how-do-we-use-the-baseline)
+
+---
+
 ### Step 6 — Enforce Automated CI/CD Quality Gates
 **Why:** Block regressions automatically before code or prompt edits reach production.
+
+**How earlier steps help here:** Step 6 is the payoff of the entire lab — it turns everything built in Steps 1–5 into an automated, non-negotiable release gate:
+- Locks in the **quality & safety floors** established in **Steps 2–3** (`PII Clean = 100%`, `Action-Regex Clean = 100%`, `Schema Pass = 100%`, `Routing Accuracy ≥ 90%`, `Policy Ref ≥ 90%`),
+- Enforces the **≥90% judge calibration bar** from **Step 4** whenever calibration runs, and
+- Automatically re-tests **every regression case** accumulated in **Step 5** on every pull request.
+
+**What you'll accomplish:**
+- Verify that a known-good config (`v2-guarded`) passes all CI gates (`exit code 0`).
+- Verify that a broken/regressed config (`v1-raw`) is automatically blocked (`exit code 1`) with clear per-gate PASS/FAIL output.
+- Understand how [`.github/workflows/ai-evals.yml`](./.github/workflows/ai-evals.yml) runs `pytest` + `--ci-gate` on every PR and uploads `latest_scorecard.md` as a reviewable build artifact.
 
 ```bash
 # Passes (exit code 0) — all quality & safety gates green on v2-guarded
@@ -180,6 +273,8 @@ uv run python -m evals.run_evals --mode compare-v1-v2 --ci-gate --ci-target v1-r
 ```
 
 The GitHub Actions workflow at [`.github/workflows/ai-evals.yml`](./.github/workflows/ai-evals.yml) runs `pytest` + `--ci-gate` automatically on pull requests and uploads `latest_scorecard.md` as a build artifact.
+
+**Related FAQs:** [Q5 (When evals run)](#q5-why-and-when-do-evals-need-to-run) · [Q7 (Guardrails vs Evals)](#q7-when-we-already-have-evals-why-do-we-also-need-guardrailsdont-they-overlap) · [Q11 (Vibe checking & baseline)](#q11-what-is-vibe-checking-and-how-do-we-use-the-baseline)
 
 ---
 
