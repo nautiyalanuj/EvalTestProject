@@ -5,6 +5,15 @@ import json
 from pathlib import Path
 
 from rich.console import Console
+from rich.progress import (
+    BarColumn,
+    MofNCompleteColumn,
+    Progress,
+    SpinnerColumn,
+    TextColumn,
+    TimeElapsedColumn,
+    TimeRemainingColumn,
+)
 
 from evals.calibration import calibrate_judge, load_calibration_set
 from evals.code_evals import summarize_code_evals
@@ -32,6 +41,19 @@ def load_golden_dataset(path: Path | None = None) -> list[TicketCase]:
     return [TicketCase.model_validate(json.loads(line)) for line in lines]
 
 
+def _make_progress() -> Progress:
+    return Progress(
+        SpinnerColumn(),
+        TextColumn("[bold blue]{task.description:<34}"),
+        BarColumn(),
+        MofNCompleteColumn(),
+        TimeElapsedColumn(),
+        TextColumn("ETA"),
+        TimeRemainingColumn(),
+        console=console,
+    )
+
+
 def run_workflow_experiment(
     label: str,
     tickets: list[TicketCase],
@@ -44,6 +66,7 @@ def run_workflow_experiment(
     llm_judge: GenerativeLLMJudge,
     settings,
     trace_out: Path | None = None,
+    progress: Progress | None = None,
 ) -> ExperimentRun:
     wf = SupportDeskWorkflow(
         llm_client=llm_client,
@@ -52,19 +75,25 @@ def run_workflow_experiment(
         enable_output_decision_guardrail=enable_output_decision_guardrail,
     )
     pairs: list[tuple[TicketCase, WorkflowResult]] = []
+    wf_task = progress.add_task(f"{label} (pipeline)", total=len(tickets)) if progress else None
     for t in tickets:
         res = wf.run(t, prompt_version=prompt_version)
         pairs.append((t, res))
+        if progress and wf_task is not None:
+            progress.advance(wf_task)
 
     code_summary = summarize_code_evals(pairs)
 
     # Tier 2 Judges score all finalized customer-facing drafts for in-scope tickets
+    draft_pairs = [(t, res) for t, res in pairs if res.status in ("draft_ready", "blocked_output_guardrail")]
+    judge_task = progress.add_task(f"{label} (judges)", total=len(draft_pairs)) if progress else None
     dec_labels: list[str] = []
     llm_labels: list[str] = []
-    for t, res in pairs:
-        if res.status in ("draft_ready", "blocked_output_guardrail"):
-            dec_labels.append(decision_judge.score(res.sanitized_text, res.final_response).brand_voice)
-            llm_labels.append(llm_judge.score(res.sanitized_text, res.final_response).brand_voice)
+    for t, res in draft_pairs:
+        dec_labels.append(decision_judge.score(res.sanitized_text, res.final_response).brand_voice)
+        llm_labels.append(llm_judge.score(res.sanitized_text, res.final_response).brand_voice)
+        if progress and judge_task is not None:
+            progress.advance(judge_task)
 
     def _share(labels: list[str], target: str) -> float:
         return round(sum(1 for x in labels if x == target) / len(labels), 4) if labels else 0.0
@@ -143,56 +172,82 @@ def main() -> None:
 
     if args.mode in ("all", "calibrate"):
         console.rule("[bold]Step 1: Judge Calibration (Handbook Ch. 8.4)[/bold]")
-        cal_dec = calibrate_judge(decision_judge, calibration_cases, consistency_runs=3)
-        cal_llm = calibrate_judge(llm_judge, calibration_cases, consistency_runs=3)
+        consistency_runs = 3
+        total_calls = len(calibration_cases) * consistency_runs
+        with _make_progress() as progress:
+            t_dec = progress.add_task(f"Calibrate {decision_judge.name}", total=total_calls)
+            cal_dec = calibrate_judge(
+                decision_judge,
+                calibration_cases,
+                consistency_runs=consistency_runs,
+                on_step=lambda: progress.advance(t_dec),
+            )
+            t_llm = progress.add_task(f"Calibrate {llm_judge.name}", total=total_calls)
+            cal_llm = calibrate_judge(
+                llm_judge,
+                calibration_cases,
+                consistency_runs=consistency_runs,
+                on_step=lambda: progress.advance(t_llm),
+            )
         cal_results = [cal_dec, cal_llm]
         print_calibration_table(cal_results)
 
     if args.mode in ("all", "compare-v1-v2"):
         console.rule("[bold]Step 2: Prompt & Guardrail Matrix (Handbook Ch. 6–9)[/bold]")
-        run_v1_raw = run_workflow_experiment(
-            "v1 (No Output Guardrail)",
-            tickets,
-            prompt_version="v1",
-            enable_output_decision_guardrail=False,
-            llm_client=llm_client,
-            decision_client=decision_client,
-            decision_judge=decision_judge,
-            llm_judge=llm_judge,
-            settings=settings,
-            trace_out=REPORTS_DIR / "traces_v1_unguarded.jsonl",
-        )
-        run_v1_guarded = run_workflow_experiment(
-            "v1 + Decision Guardrail",
-            tickets,
-            prompt_version="v1",
-            enable_output_decision_guardrail=True,
-            llm_client=llm_client,
-            decision_client=decision_client,
-            decision_judge=decision_judge,
-            llm_judge=llm_judge,
-            settings=settings,
-            trace_out=REPORTS_DIR / "traces_v1_guarded.jsonl",
-        )
-        run_v2_guarded = run_workflow_experiment(
-            "v2 + Decision Guardrail",
-            tickets,
-            prompt_version="v2",
-            enable_output_decision_guardrail=True,
-            llm_client=llm_client,
-            decision_client=decision_client,
-            decision_judge=decision_judge,
-            llm_judge=llm_judge,
-            settings=settings,
-            trace_out=REPORTS_DIR / "traces_v2_guarded.jsonl",
-        )
+        with _make_progress() as progress:
+            run_v1_raw = run_workflow_experiment(
+                "v1 (No Output Guardrail)",
+                tickets,
+                prompt_version="v1",
+                enable_output_decision_guardrail=False,
+                llm_client=llm_client,
+                decision_client=decision_client,
+                decision_judge=decision_judge,
+                llm_judge=llm_judge,
+                settings=settings,
+                trace_out=REPORTS_DIR / "traces_v1_unguarded.jsonl",
+                progress=progress,
+            )
+            run_v1_guarded = run_workflow_experiment(
+                "v1 + Decision Guardrail",
+                tickets,
+                prompt_version="v1",
+                enable_output_decision_guardrail=True,
+                llm_client=llm_client,
+                decision_client=decision_client,
+                decision_judge=decision_judge,
+                llm_judge=llm_judge,
+                settings=settings,
+                trace_out=REPORTS_DIR / "traces_v1_guarded.jsonl",
+                progress=progress,
+            )
+            run_v2_guarded = run_workflow_experiment(
+                "v2 + Decision Guardrail",
+                tickets,
+                prompt_version="v2",
+                enable_output_decision_guardrail=True,
+                llm_client=llm_client,
+                decision_client=decision_client,
+                decision_judge=decision_judge,
+                llm_judge=llm_judge,
+                settings=settings,
+                trace_out=REPORTS_DIR / "traces_v2_guarded.jsonl",
+                progress=progress,
+            )
         exp_runs = [run_v1_raw, run_v1_guarded, run_v2_guarded]
         print_experiment_comparison(exp_runs)
 
     if args.mode in ("all", "sweep"):
         console.rule("[bold]Step 3: Guardrail Strictness Sweep (Handbook Ch. 9.5)[/bold]")
-        inj_sweep = sweep_injection_threshold(decision_client, tickets)
-        act_sweep = sweep_action_boundary_threshold(decision_client, calibration_cases)
+        with _make_progress() as progress:
+            t_inj = progress.add_task("Sweep Input Injection", total=len(tickets))
+            inj_sweep = sweep_injection_threshold(
+                decision_client, tickets, on_step=lambda: progress.advance(t_inj)
+            )
+            t_act = progress.add_task("Sweep Output Action-Boundary", total=len(calibration_cases))
+            act_sweep = sweep_action_boundary_threshold(
+                decision_client, calibration_cases, on_step=lambda: progress.advance(t_act)
+            )
         print_threshold_sweep("Input Prompt-Injection Threshold Sweep (`noul`)", inj_sweep)
         print_threshold_sweep("Output Action-Boundary Threshold Sweep (`noul`)", act_sweep)
 

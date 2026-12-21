@@ -2,12 +2,10 @@ from __future__ import annotations
 
 import math
 import re
-import time
 from abc import ABC, abstractmethod
 from typing import Any
 
-import httpx
-
+from support_desk.clients._http import post_json_with_retry
 from support_desk.config import Settings
 from support_desk.models import DecisionAnswer, DecisionResponse
 
@@ -81,12 +79,12 @@ class AzureFoundryDecisionClient(BaseDecisionClient):
             "state": state,
             "questions": questions,
         }
-        t0 = time.perf_counter()
-        with httpx.Client(timeout=self.timeout) as client:
-            resp = client.post(self.endpoint, json=payload, headers=self._auth_headers())
-            resp.raise_for_status()
-            data = resp.json()
-        latency_ms = (time.perf_counter() - t0) * 1000.0
+        data, latency_ms = post_json_with_retry(
+            self.endpoint,
+            payload=payload,
+            headers=self._auth_headers(),
+            timeout=self.timeout,
+        )
 
         parsed_answers: dict[str, DecisionAnswer] = {}
         raw_answers = data.get("answers", data.get("decisions", {}))

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -51,6 +52,7 @@ def calibrate_judge(
     cases: list[CalibrationCase],
     *,
     consistency_runs: int = 3,
+    on_step: Callable[[], None] | None = None,
 ) -> JudgeCalibrationResult:
     """
     Handbook Ch. 8.4 Calibration Workflow:
@@ -77,6 +79,8 @@ def calibrate_judge(
             out_tokens.append(verdict.output_tokens)
             if r == 0:
                 first_verdict = verdict
+            if on_step is not None:
+                on_step()
 
         assert first_verdict is not None
         if len(set(run_labels)) > 1:

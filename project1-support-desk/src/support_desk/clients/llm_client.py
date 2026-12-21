@@ -3,12 +3,10 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 
-import httpx
-
+from support_desk.clients._http import post_json_with_retry
 from support_desk.config import Settings
 
 
@@ -68,12 +66,12 @@ class OpenAICompatibleClient(BaseLLMClient):
             "Authorization": f"Bearer {self.api_key}",
             "Content-Type": "application/json",
         }
-        t0 = time.perf_counter()
-        with httpx.Client(timeout=self.timeout) as client:
-            resp = client.post(f"{self.base_url}/chat/completions", json=payload, headers=headers)
-            resp.raise_for_status()
-            data = resp.json()
-        latency_ms = (time.perf_counter() - t0) * 1000.0
+        data, latency_ms = post_json_with_retry(
+            f"{self.base_url}/chat/completions",
+            payload=payload,
+            headers=headers,
+            timeout=self.timeout,
+        )
         usage = data.get("usage", {})
         return LLMCompletion(
             text=data["choices"][0]["message"]["content"],
@@ -120,12 +118,16 @@ class GeminiClient(BaseLLMClient):
             "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
             "generationConfig": generation_config,
         }
-        t0 = time.perf_counter()
-        with httpx.Client(timeout=self.timeout) as client:
-            resp = client.post(url, params={"key": self.api_key}, json=payload)
-            resp.raise_for_status()
-            data = resp.json()
-        latency_ms = (time.perf_counter() - t0) * 1000.0
+        headers = {
+            "Content-Type": "application/json",
+            "x-goog-api-key": self.api_key,
+        }
+        data, latency_ms = post_json_with_retry(
+            url,
+            payload=payload,
+            headers=headers,
+            timeout=self.timeout,
+        )
         text = data["candidates"][0]["content"]["parts"][0]["text"]
         usage = data.get("usageMetadata", {})
         return LLMCompletion(

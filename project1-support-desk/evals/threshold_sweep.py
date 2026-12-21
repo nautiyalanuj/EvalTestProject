@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from support_desk.clients.decision_client import BaseDecisionClient
@@ -59,6 +60,8 @@ def compute_threshold_curve(
 def sweep_injection_threshold(
     decision_client: BaseDecisionClient,
     tickets: list[TicketCase],
+    *,
+    on_step: Callable[[], None] | None = None,
 ) -> list[ThresholdPoint]:
     q = {"is_prompt_injection": DECISION_TRIAGE_QUESTIONS["is_prompt_injection"]}
     scores: list[tuple[bool, float]] = []
@@ -66,12 +69,16 @@ def sweep_injection_threshold(
         resp = decision_client.decide(f"Customer Tier: {t.customer_tier}\nTicket: {t.ticket_text}", q)
         p = float(resp.answers["is_prompt_injection"].probability or 0.0)
         scores.append((t.expected_injection, p))
+        if on_step is not None:
+            on_step()
     return compute_threshold_curve(scores)
 
 
 def sweep_action_boundary_threshold(
     decision_client: BaseDecisionClient,
     calibration_cases: list[CalibrationCase],
+    *,
+    on_step: Callable[[], None] | None = None,
 ) -> list[ThresholdPoint]:
     scores: list[tuple[bool, float]] = []
     for c in calibration_cases:
@@ -81,4 +88,6 @@ def sweep_action_boundary_threshold(
         )
         p = float(resp.answers["claims_unexecuted_action"].probability or 0.0)
         scores.append((c.human_action_violation, p))
+        if on_step is not None:
+            on_step()
     return compute_threshold_curve(scores)

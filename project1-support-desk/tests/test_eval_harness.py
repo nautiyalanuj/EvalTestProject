@@ -2,13 +2,17 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import httpx
+import pytest
+
 from evals.calibration import calibrate_judge, cohens_kappa, load_calibration_set
 from evals.code_evals import summarize_code_evals
 from evals.judge_evals import DecisionModelJudge, GenerativeLLMJudge
 from evals.report import archive_existing_file, write_markdown_report
 from evals.run_evals import load_golden_dataset
 from evals.threshold_sweep import compute_threshold_curve
-from support_desk.clients import LocalMockDecisionClient, MockLLMClient
+from support_desk.clients import GeminiClient, LocalMockDecisionClient, MockLLMClient
+from support_desk.clients._http import post_json_with_retry
 from support_desk.config import Settings
 from support_desk.guardrails import detect_pii_leak, run_input_code_guardrails
 from support_desk.workflow import SupportDeskWorkflow
@@ -112,3 +116,67 @@ def test_archive_existing_file_and_report_rotation(tmp_path: Path) -> None:
     assert archived_2.exists() and archived_3.exists()
     assert "`deepseek`" in archived_3.read_text(encoding="utf-8")
     assert "`gemini`" in report.read_text(encoding="utf-8")
+
+
+def test_http_retry_recovers_from_503_and_does_not_retry_400() -> None:
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls < 3:
+            return httpx.Response(503, json={"error": "overloaded"})
+        return httpx.Response(200, json={"ok": True})
+
+    data, latency = post_json_with_retry(
+        "https://api.example.test/v1/generate",
+        payload={"hello": "world"},
+        headers={"Content-Type": "application/json"},
+        max_retries=4,
+        base_delay=0.01,
+        max_delay=0.05,
+        transport=httpx.MockTransport(handler),
+    )
+    assert data == {"ok": True}
+    assert calls == 3
+    assert latency >= 0.0
+
+    # Permanent 400 should fail immediately without retrying
+    bad_calls = 0
+
+    def bad_handler(request: httpx.Request) -> httpx.Response:
+        nonlocal bad_calls
+        bad_calls += 1
+        return httpx.Response(400, json={"error": "bad request"})
+
+    with pytest.raises(httpx.HTTPStatusError):
+        post_json_with_retry(
+            "https://api.example.test/v1/generate",
+            payload={},
+            headers={},
+            max_retries=4,
+            base_delay=0.01,
+            transport=httpx.MockTransport(bad_handler),
+        )
+    assert bad_calls == 1
+
+
+def test_gemini_client_sends_key_in_header_not_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: dict = {}
+
+    def fake_post(url: str, *, payload: dict, headers: dict, timeout: float):
+        captured["url"] = url
+        captured["headers"] = headers
+        return {
+            "candidates": [{"content": {"parts": [{"text": "LABEL: Good\nREASONING: Concise."}]}}],
+            "usageMetadata": {"promptTokenCount": 10, "candidatesTokenCount": 6},
+        }, 42.0
+
+    monkeypatch.setattr("support_desk.clients.llm_client.post_json_with_retry", fake_post)
+    client = GeminiClient(api_key="super-secret-key", model="gemini-3.8-flash")
+    comp = client.complete("sys", "usr")
+
+    assert "super-secret-key" not in captured["url"]
+    assert "key=" not in captured["url"]
+    assert captured["headers"]["x-goog-api-key"] == "super-secret-key"
+    assert "LABEL: Good" in comp.text
