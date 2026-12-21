@@ -106,6 +106,24 @@ def print_threshold_sweep(title: str, points: list[ThresholdPoint]) -> None:
     console.print(table)
 
 
+def archive_existing_file(path: Path) -> Path | None:
+    """
+    If `path` already exists, rename it to `<stem>_<YYYYMMDD_HHMMSS><suffix>` (using the
+    existing file's UTC modification timestamp) before overwriting, avoiding collisions.
+    Returns the archived Path, or None if `path` did not exist.
+    """
+    if not path.exists():
+        return None
+    ts = datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc).strftime("%Y%m%d_%H%M%S")
+    archived = path.with_name(f"{path.stem}_{ts}{path.suffix}")
+    counter = 1
+    while archived.exists():
+        archived = path.with_name(f"{path.stem}_{ts}_{counter}{path.suffix}")
+        counter += 1
+    path.rename(archived)
+    return archived
+
+
 def write_markdown_report(
     out_path: Path,
     calibration_results: list[JudgeCalibrationResult],
@@ -113,8 +131,9 @@ def write_markdown_report(
     injection_sweep: list[ThresholdPoint],
     action_sweep: list[ThresholdPoint],
     provider_info: dict[str, str],
-) -> None:
+) -> Path | None:
     out_path.parent.mkdir(parents=True, exist_ok=True)
+    archived = archive_existing_file(out_path)
     ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     lines: list[str] = [
         "# Project 1 — FinOps Support Desk Eval Scorecard",
@@ -205,3 +224,4 @@ def write_markdown_report(
     _add_sweep("4. Threshold Sweep — Output Action-Boundary Guardrail (`noul`)", action_sweep)
 
     out_path.write_text("\n".join(lines), encoding="utf-8")
+    return archived

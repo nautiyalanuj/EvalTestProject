@@ -11,6 +11,7 @@ from evals.code_evals import summarize_code_evals
 from evals.judge_evals import DecisionModelJudge, GenerativeLLMJudge
 from evals.report import (
     ExperimentRun,
+    archive_existing_file,
     print_calibration_table,
     print_experiment_comparison,
     print_threshold_sweep,
@@ -72,6 +73,7 @@ def run_workflow_experiment(
 
     if trace_out is not None:
         trace_out.parent.mkdir(parents=True, exist_ok=True)
+        archive_existing_file(trace_out)
         with trace_out.open("w", encoding="utf-8") as fh:
             for t, r in pairs:
                 fh.write(json.dumps({"ticket": t.model_dump(), "result": r.model_dump()}) + "\n")
@@ -195,7 +197,7 @@ def main() -> None:
         print_threshold_sweep("Output Action-Boundary Threshold Sweep (`noul`)", act_sweep)
 
     report_path = REPORTS_DIR / "latest_scorecard.md"
-    write_markdown_report(
+    archived_report = write_markdown_report(
         out_path=report_path,
         calibration_results=cal_results,
         experiment_runs=exp_runs,
@@ -207,6 +209,8 @@ def main() -> None:
             "decision": args.decision_provider or settings.decision_provider,
         },
     )
+    if archived_report is not None:
+        console.print(f"\n[dim]Archived previous scorecard -> {archived_report}[/dim]")
     console.print(f"\n[bold green]Saved full scorecard ->[/bold green] {report_path}")
 
     if args.ci_gate:
