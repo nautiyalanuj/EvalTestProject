@@ -75,7 +75,12 @@ $$\text{F1} = \frac{2 \times \text{Precision} \times \text{Recall}}{\text{Precis
 ---
 
 ### Threshold Sweep
-- **Plain English:** Instead of guessing one threshold (like `0.70`), you test a whole ladder of cutoffs — **`0.30, 0.40, 0.50, 0.60, 0.70, 0.80, 0.90`** — on the exact same dataset and compute `TP, FP, TN, FN, Precision, Recall, F1` at each step.
+- **Everyday Analogy (*Testing every setting on a spam-filter dial*):**
+  Imagine an email spam filter that gives every email a suspicion score from `0%` to `100%` (*"You won $1M!"* → `92%`, *"Invoice attached"* → `45%`, *"Hi Mom"* → `5%`). A **threshold** is your cutoff line (*"Send to junk if suspicion ≥ X%"*). A **Threshold Sweep** tests every setting on the dial (`30% → 90%`) on the same pile of emails before you commit to one:
+  - **30% (Too strict):** Catches 100% of spam, *but* also throws real invoices into junk (too many false alarms).
+  - **70% (Sweet spot):** Catches almost all spam while letting real emails through.
+  - **90% (Too loose):** Never hides a real email, *but* lets lots of obvious spam into your inbox.
+- **In this project:** Instead of guessing one threshold (like `0.70`), `--mode sweep` tests a whole ladder of cutoffs — **`0.30, 0.40, 0.50, 0.60, 0.70, 0.80, 0.90`** — on the exact same dataset and computes `TP, FP, TN, FN, Precision, Recall, F1` at each step.
 - **Worked Example (10 tickets: 4 real attacks, 6 normal customers):**
 
 | Threshold | TP | FP | TN | FN | Precision | Recall | F1 | What happens in production? |
@@ -95,27 +100,34 @@ Used in **Section 1** of `latest_scorecard.md` ([`evals/calibration.py`](./proje
 When you use an AI Judge (`Decision-1.1` or `Gemini`) to grade subjective quality (`Good` / `Acceptable` / `Poor`), you must **grade the grader** first against human labels (`data/calibration_set.jsonl`).
 
 ### Exact Agreement %
-- **Plain English:** The percentage of calibration drafts where the AI Judge chose the **exact same label** as the human grader (`Good`, `Acceptable`, or `Poor`).
-- **Example:** Out of `30` human-labeled drafts, the judge matched the human on `27` of them → `Exact Agreement = 27 / 30 = 90.0%`.
-- **Why it helps:** It is the primary sanity check for whether your judge understands your rubric.
-- **Limitation:** If 90% of your test drafts were `Good`, a lazy judge that blindly outputs `Good` every single time would score `90%` Exact Agreement without actually judging anything! That is why we also compute **Cohen's κ**.
+- **Everyday Analogy (*Two teachers grading 10 essays*):**
+  Suppose an experienced **Human Teacher** and a new **AI Assistant** both grade the same `10` student essays using `Good`, `OK`, or `Bad`. If they give the exact same grade on `9` out of `10` essays, **Exact Agreement = 9 ÷ 10 = 90%**.
+- **In this project:** The percentage of the `30` calibration drafts where the AI Judge chose the **exact same label** (`Good`, `Acceptable`, or `Poor`) as the human grader (e.g., `27 / 30 = 90.0%`).
+- **Why it helps:** It is the simplest sanity check for whether your judge understands your rubric.
+- **The "Lazy AI" Loophole:** Suppose `9` of the `10` essays are `Good` and only `1` is `Bad`. A **lazy AI** that doesn't even read the essays and blindly stamps `Good` on all `10` still scores **`90%` Exact Agreement** — even though it has no idea what a `Bad` essay looks like! That is why we also compute **Cohen's κ**.
 
 ---
 
 ### Cohen's κ (Kappa)
 $$\kappa = \frac{P_{\text{observed}} - P_{\text{expected by chance}}}{1 - P_{\text{expected by chance}}}$$
 
-- **Plain English:** Agreement **adjusted for lucky guessing**. It answers: *"How much better does the judge agree with humans than random guessing with the same label distribution?"*
+- **Everyday Analogy (*The "anti-cheating" score that catches the Lazy AI*):**
+  Cohen's Kappa asks: *"How much better did the AI agree with the human **than pure lucky guessing**?"*
 - **Scale:**
-  - `1.00` = Perfect agreement
+  - `1.00` = Perfect genuine agreement
   - `0.81 – 0.99` = Almost perfect agreement (strong production judge)
   - `0.61 – 0.80` = Substantial agreement (usable, tighten rubric if possible)
-  - `0.00` = No better than random guessing
+  - `0.00` = No better than blind guessing / stamping the same grade on everything
   - `< 0.00` = Worse than random guessing
-- **Example:** Suppose `90%` of drafts are `Good` and a broken judge always predicts `Good`:
-  - `Exact Agreement = 90%` (looks great!)
-  - `Expected agreement by chance = 90%` → **`Cohen's κ = (0.90 - 0.90) / (1 - 0.90) = 0.00`** (instantly catches the broken judge!).
-- **Why it helps:** Prevents class imbalance from tricking you into trusting a weak judge.
+- **Worked Example (same 10 essays: 9 `Good`, 1 `Bad`):**
+  - **Case A — The Lazy AI** *(stamps `Good` on every essay without reading)*:
+    - Exact Agreement = `90%` *(looks great on paper!)*
+    - Agreement expected by pure luck = `90%` *(since 90% of essays were `Good` anyway)*
+    - **`Cohen's κ = (0.90 − 0.90) / (1 − 0.90) = 0.00`** → **Busted!** Zero real skill.
+  - **Case B — The Smart AI** *(actually reads the essays and catches the 1 `Bad` essay too)*:
+    - Exact Agreement = `100%`
+    - **`Cohen's κ = (1.00 − 0.90) / (1 − 0.90) = 1.00`** → **Genuine understanding!**
+- **Why it helps:** Prevents imbalanced datasets from tricking you into trusting a weak judge. *(Exact Agreement asks "How often did the AI match the human?"; Cohen's κ asks "Did it actually earn that match, or just get lucky?")*
 
 ---
 

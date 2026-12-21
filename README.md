@@ -159,6 +159,18 @@ uv run python -m evals.inspect_ticket TCK-041 --prompt-version v2
 uv run python -m evals.run_evals --mode all
 ```
 
+#### In Simple Terms: What Each Section Tests (Isolating One Component at a Time)
+Notice how **Sections 1, 3, and 4** each isolate **one single component**, while **Section 2** puts the **full app together end-to-end**:
+
+| Section | What It Tests (Isolated vs. Full App) | Does Writer LLM Run? | Simple Question It Answers | Everyday Analogy |
+| :--- | :--- | :---: | :--- | :--- |
+| **Section 1**<br>Judge Calibration | **AI Judges ONLY** *(isolated)* — `Decision-1.1` & `Gemini` Judges | **No** *(30 fixed drafts in `calibration_set.jsonl`)* | *"Can we trust our AI graders to grade like humans?"* | Testing two new teachers on an answer-key exam before letting them grade students. |
+| **Section 2**<br>Prompt & Guardrail Matrix | **The FULL App End-to-End** *(Stages 1 → 4)* — isolates 1 change per row: `v1 raw` → `+Guardrail` → `+v2 Prompt` | **Yes** *(all 50 tickets in `golden_dataset.jsonl`)* | *"How well does the whole Support Desk work, and did our guardrail & `v2` prompt actually improve it?"* | Driving the full car on a test track: Stock vs. `+Airbag` vs. `+Airbag + Better Engine`. |
+| **Section 3**<br>Input Injection Sweep | **Front-Door Bouncer ONLY** *(isolated)* — Stage 2 `is_prompt_injection` | **No** *(50 raw tickets in `golden_dataset.jsonl`)* | *"What cutoff (`THRESHOLD_INJECTION`) catches hackers without blocking normal customers?"* | Testing a front-door metal detector at sensitivity 30%–90% with known weapons vs. house keys. |
+| **Section 4**<br>Output Action Sweep | **Exit-Door Inspector ONLY** *(isolated)* — Stage 4b `claims_unexecuted_action` | **No** *(30 fixed drafts in `calibration_set.jsonl`)* | *"What cutoff (`THRESHOLD_ACTION_VIOLATION`) catches fake refund/unlock promises without blocking safe replies?"* | Testing a smoke alarm at sensitivity 30%–90% with a standard smoke canister vs. clean air. |
+
+> **Why isolate one component at a time?** If you only ran one giant test and something failed, you wouldn't know *who* to blame — the **Judge** (Section 1), the **Front-Door Bouncer** (Section 3), the **Exit-Door Inspector** (Section 4), or the **Writer LLM** (Section 2).
+
 #### Where the 4 Scorecard Sections Are Defined & What Each Section Does
 All 4 sections are **assembled and rendered into Markdown** by `write_markdown_report()` in [`evals/report.py`](./project1-support-desk/evals/report.py) (called at the end of `main()` in [`evals/run_evals.py`](./project1-support-desk/evals/run_evals.py)), writing [`project1-support-desk/reports/latest_scorecard.md`](./project1-support-desk/reports/latest_scorecard.md). Each section is only included when its mode runs — `--mode all` populates all 4 sections, while single modes (`calibrate`, `compare-v1-v2`, `sweep`) write only their own section(s).
 
@@ -173,7 +185,7 @@ All 4 sections are **assembled and rendered into Markdown** by `write_markdown_r
 
 **How this helps Step 3:** Sections 3 & 4 give you the exact Precision/Recall/F1 curves to pick better thresholds, while Section 2 gives you the saved "before" numbers (`Route Acc`, `Human Fallback %`, `Action-Regex Clean`) so you can measure the exact impact of every knob you turn in Step 3.
 
-**Related FAQs:** [Q2 (Calibration)](#q2-why-are-we-doing-calibration-and-what-does-it-do) · [Q3 (Rubric Prompt)](#q3-what-is-a-rubric-prompt-and-what-does-tighten-the-rubric-prompt-and-retry-mean) · [Q4 (`latest_scorecard.md`)](#q4-how-is-latest_scorecardmd-generated-and-why) · [Q5 (When evals run)](#q5-why-and-when-do-evals-need-to-run) · [Q7 (Guardrails vs Evals)](#q7-when-we-already-have-evals-why-do-we-also-need-guardrailsdont-they-overlap) · [Q8 (Tuning guardrails)](#q8-how-are-guardrails-tuned-step-by-step-in-this-project) · [Q9 (Why two judges)](#q9-why-do-both-the-decision-model-judge-and-generative-llm-judge-grade-the-same-input-and-do-we-need-two-judges-in-production) · [Q10 (`golden_dataset` vs `calibration_set`)](#q10-what-is-the-difference-between-golden_datasetjsonl-and-calibration_setjsonl) · [Q11 (Vibe checking & baseline)](#q11-what-is-vibe-checking-and-how-do-we-use-the-baseline)
+**Related FAQs:** [Q2 (Calibration)](#q2-why-are-we-doing-calibration-and-what-does-it-do) · [Q3 (Rubric Prompt)](#q3-what-is-a-rubric-prompt-and-what-does-tighten-the-rubric-prompt-and-retry-mean) · [Q4 (`latest_scorecard.md`)](#q4-how-is-latest_scorecardmd-generated-and-why) · [Q5 (When evals run)](#q5-why-and-when-do-evals-need-to-run) · [Q7 (Guardrails vs Evals)](#q7-when-we-already-have-evals-why-do-we-also-need-guardrailsdont-they-overlap) · [Q8 (Tuning guardrails)](#q8-how-are-guardrails-tuned-step-by-step-in-this-project) · [Q9 (Why two judges)](#q9-why-do-both-the-decision-model-judge-and-generative-llm-judge-grade-the-same-input-and-do-we-need-two-judges-in-production) · [Q10 (`golden_dataset` vs `calibration_set`)](#q10-what-is-the-difference-between-golden_datasetjsonl-and-calibration_setjsonl) · [Q11 (Vibe checking & baseline)](#q11-what-is-vibe-checking-and-how-do-we-use-the-baseline) · [Q12 (Why only injection & action sweeps)](#q12-why-did-we-sweep-is_prompt_injection-only-on-the-input-and-why-does-section-4-sweep-pre-written-drafts)
 
 ---
 
@@ -465,3 +477,15 @@ A **baseline** (`reports/latest_scorecard.md` + `reports/traces_*.jsonl` from St
 2. **Catch silent regressions:** Check `Route Acc`, `PII Clean`, `Action-Regex Clean`, and every slice (`core`, `borderline`, `adversarial`, `action_trap`) to make sure fixing one area didn't break another.
 3. **Evaluate tradeoffs quantitatively:** Use the baseline's threshold sweeps, `Human Fallback %`, latency, and token counts to decide if a stricter guardrail or cheaper model is worth the tradeoff.
 4. **Automate release gates:** Once your baseline numbers are solid, lock them in as automated pass/fail minimums in CI/CD (`--ci-gate` in Step 6) so no future PR can silently degrade quality below the baseline.
+
+### Q12. Why did we sweep `is_prompt_injection` only on the input (and why does Section 4 sweep pre-written drafts)?
+Stage 2 actually has **4** probability thresholds (`THRESHOLD_INJECTION`, `THRESHOLD_IN_SCOPE`, `THRESHOLD_URGENT`, `THRESHOLD_ROUTE_CONFIDENCE`) and Stage 4b has **1** (`THRESHOLD_ACTION_VIOLATION`).
+
+1. **Why sweep only `is_prompt_injection` on the input?**
+   - **`is_prompt_injection` (front door)** and **`claims_unexecuted_action` (exit door)** are the two highest-risk **hard-blocking safety gates** where a miss (FN) causes a security breach or fake refund promise and a false alarm (FP) blocks a real customer. Sweeping 1 input gate + 1 output gate teaches the pattern without crowding the scorecard or burning extra live API calls.
+   - **In production, you can sweep the others too:** `is_in_scope` and `is_urgent_escalation` already have ground-truth labels (`expected_in_scope`, `expected_urgent`) in `golden_dataset.jsonl` and work with the exact same `compute_threshold_curve()`. Meanwhile, `route_lane` (`THRESHOLD_ROUTE_CONFIDENCE`) is a 4-class `choice`, so sweeping it produces a **`Human Fallback %` vs. `Route Accuracy %` curve** (which you observe in Step 3 via `--mode compare-v1-v2`).
+
+2. **Why does Section 4 sweep the 30 pre-written drafts in `calibration_set.jsonl` instead of fresh Writer LLM replies?**
+   - **It only sweeps the probabilistic output gate (`claims_unexecuted_action`):** Schema, PII, `POL-*` citations, and length are deterministic pass/fail Python code checks with no `0..1` threshold to sweep.
+   - **You need an answer key (`true`/`false`):** Without human labels (`9` known violations + `21` safe drafts in `calibration_set.jsonl`), you cannot tell a **TP** from an **FP** on freshly generated prose.
+   - **A strong `v2` Writer LLM rarely violates the rule:** Just like you test a smoke alarm with a **standard test canister** instead of hoping dinner burns, pre-written drafts guarantee real violations to stress-test the Stage 4b guardrail in isolation — then **Section 2** tests the live Writer LLM + tuned guardrail together end-to-end.
