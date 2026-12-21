@@ -157,6 +157,9 @@ uv run python -m evals.inspect_ticket TCK-041 --prompt-version v2
 ```bash
 # Run all 3 experiments (Calibration + v1/v2 Matrix + Threshold Sweep)
 uv run python -m evals.run_evals --mode all
+
+# If a live run is interrupted (e.g. API outage or Ctrl+C), resume from the last saved checkpoint:
+uv run python -m evals.run_evals --mode all --resume
 ```
 
 #### In Simple Terms: What Each Section Tests (Isolating One Component at a Time)

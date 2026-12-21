@@ -11,5 +11,7 @@ __pycache__/
 .ruff_cache/
 *.egg-info/
 
-# Generated trace logs (keep reports/*.md if desired, ignore raw traces)
+# Generated trace logs & temporary checkpoints (keep reports/*.md if desired)
 **/reports/*.jsonl
+**/reports/.eval_checkpoint*.json
+**/reports/*.tmp

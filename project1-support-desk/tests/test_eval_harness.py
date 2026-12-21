@@ -6,11 +6,12 @@ import httpx
 import pytest
 
 from evals.calibration import calibrate_judge, cohens_kappa, load_calibration_set
+from evals.checkpoint import EvalCheckpoint
 from evals.code_evals import summarize_code_evals
 from evals.judge_evals import DecisionModelJudge, GenerativeLLMJudge
 from evals.report import archive_existing_file, write_markdown_report
-from evals.run_evals import load_golden_dataset
-from evals.threshold_sweep import compute_threshold_curve
+from evals.run_evals import load_golden_dataset, run_workflow_experiment
+from evals.threshold_sweep import compute_threshold_curve, sweep_injection_threshold
 from support_desk.clients import GeminiClient, LocalMockDecisionClient, MockLLMClient
 from support_desk.clients._http import post_json_with_retry
 from support_desk.config import Settings
@@ -180,3 +181,90 @@ def test_gemini_client_sends_key_in_header_not_url(monkeypatch: pytest.MonkeyPat
     assert "key=" not in captured["url"]
     assert captured["headers"]["x-goog-api-key"] == "super-secret-key"
     assert "LABEL: Good" in comp.text
+
+
+def test_checkpoint_resumes_after_midrun_failure_without_duplicate_calls(tmp_path: Path) -> None:
+    ckpt_file = tmp_path / ".eval_checkpoint.json"
+    cases = load_calibration_set()[:4]
+    tickets = load_golden_dataset()[:4]
+
+    # Simulate a judge that fails on the 5th call (out of 4*2 = 8 calls)
+    base_judge = DecisionModelJudge(LocalMockDecisionClient(), name="Test-Decision")
+    call_count = 0
+
+    class FlakyJudge:
+        name = base_judge.name
+
+        def __init__(self, fail_on_call: int | None):
+            self.fail_on_call = fail_on_call
+
+        def score(self, ticket_text: str, draft_reply: str, *, run_seed: int = 0):
+            nonlocal call_count
+            call_count += 1
+            if self.fail_on_call is not None and call_count == self.fail_on_call:
+                raise RuntimeError("Simulated 503 outage")
+            return base_judge.score(ticket_text, draft_reply, run_seed=run_seed)
+
+    # First attempt: completes 4 calls, crashes on 5th
+    ckpt1, resumed1 = EvalCheckpoint.load_or_create(ckpt_file, resume=False)
+    assert not resumed1
+    with pytest.raises(RuntimeError, match="Simulated 503"):
+        calibrate_judge(FlakyJudge(fail_on_call=5), cases, consistency_runs=2, checkpoint=ckpt1)
+    assert call_count == 5
+    assert ckpt1.summary_counts()["calibration_calls"] == 4
+
+    # Resume attempt: skips the 4 saved calls, only executes remaining 4 calls (total = 5 + 4 = 9)
+    ckpt2, resumed2 = EvalCheckpoint.load_or_create(ckpt_file, resume=True)
+    assert resumed2
+    cal_res = calibrate_judge(FlakyJudge(fail_on_call=None), cases, consistency_runs=2, checkpoint=ckpt2)
+    assert cal_res.num_cases == 4
+    assert call_count == 9  # 4 saved + 1 failed + 4 resumed = 9 (zero duplicate work)
+
+    # Verify workflow + sweep checkpoint reuse too
+    llm = MockLLMClient()
+    dec = LocalMockDecisionClient()
+    settings = Settings()
+    dec_judge = DecisionModelJudge(dec)
+    llm_judge = GenerativeLLMJudge(llm)
+
+    run1 = run_workflow_experiment(
+        "v2 + Decision Guardrail",
+        tickets,
+        prompt_version="v2",
+        enable_output_decision_guardrail=True,
+        llm_client=llm,
+        decision_client=dec,
+        decision_judge=dec_judge,
+        llm_judge=llm_judge,
+        settings=settings,
+        checkpoint=ckpt2,
+        checkpoint_key="v2-guarded",
+    )
+    assert ckpt2.summary_counts()["workflow_tickets"] == len(tickets)
+
+    # Second run using same checkpoint should succeed with zero calls to a failing client
+    class NeverCallClient:
+        def complete(self, *a, **kw):
+            raise AssertionError("Should not re-call LLM when cached in checkpoint")
+
+        def decide(self, *a, **kw):
+            raise AssertionError("Should not re-call Decision client when cached in checkpoint")
+
+    run2 = run_workflow_experiment(
+        "v2 + Decision Guardrail",
+        tickets,
+        prompt_version="v2",
+        enable_output_decision_guardrail=True,
+        llm_client=NeverCallClient(),
+        decision_client=NeverCallClient(),
+        decision_judge=DecisionModelJudge(NeverCallClient()),
+        llm_judge=GenerativeLLMJudge(NeverCallClient()),
+        settings=settings,
+        checkpoint=ckpt2,
+        checkpoint_key="v2-guarded",
+    )
+    assert run2.code_summary.routing_accuracy == run1.code_summary.routing_accuracy
+
+    pts1 = sweep_injection_threshold(dec, tickets, checkpoint=ckpt2)
+    pts2 = sweep_injection_threshold(NeverCallClient(), tickets, checkpoint=ckpt2)
+    assert pts1 == pts2

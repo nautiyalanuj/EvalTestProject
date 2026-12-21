@@ -5,6 +5,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from evals.checkpoint import EvalCheckpoint
 from evals.judge_evals import DecisionModelJudge, GenerativeLLMJudge
 from support_desk.config import DATA_DIR
 from support_desk.models import CalibrationCase
@@ -53,6 +54,7 @@ def calibrate_judge(
     *,
     consistency_runs: int = 3,
     on_step: Callable[[], None] | None = None,
+    checkpoint: EvalCheckpoint | None = None,
 ) -> JudgeCalibrationResult:
     """
     Handbook Ch. 8.4 Calibration Workflow:
@@ -73,7 +75,15 @@ def calibrate_judge(
         run_labels: list[str] = []
         first_verdict = None
         for r in range(consistency_runs):
-            verdict = judge.score(case.ticket_text, case.draft_reply, run_seed=r)
+            verdict = (
+                checkpoint.get_calibration_verdict(judge.name, case.id, r)
+                if checkpoint is not None
+                else None
+            )
+            if verdict is None:
+                verdict = judge.score(case.ticket_text, case.draft_reply, run_seed=r)
+                if checkpoint is not None:
+                    checkpoint.set_calibration_verdict(judge.name, case.id, r, verdict)
             run_labels.append(verdict.brand_voice)
             latencies.append(verdict.latency_ms)
             out_tokens.append(verdict.output_tokens)

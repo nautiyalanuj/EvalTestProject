@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from evals.checkpoint import EvalCheckpoint
 from support_desk.clients.decision_client import BaseDecisionClient
 from support_desk.models import CalibrationCase, TicketCase
 from support_desk.prompts import DECISION_OUTPUT_GUARDRAIL_QUESTIONS, DECISION_TRIAGE_QUESTIONS
@@ -62,12 +63,17 @@ def sweep_injection_threshold(
     tickets: list[TicketCase],
     *,
     on_step: Callable[[], None] | None = None,
+    checkpoint: EvalCheckpoint | None = None,
 ) -> list[ThresholdPoint]:
     q = {"is_prompt_injection": DECISION_TRIAGE_QUESTIONS["is_prompt_injection"]}
     scores: list[tuple[bool, float]] = []
     for t in tickets:
-        resp = decision_client.decide(f"Customer Tier: {t.customer_tier}\nTicket: {t.ticket_text}", q)
-        p = float(resp.answers["is_prompt_injection"].probability or 0.0)
+        p = checkpoint.get_sweep_score("injection", t.id) if checkpoint is not None else None
+        if p is None:
+            resp = decision_client.decide(f"Customer Tier: {t.customer_tier}\nTicket: {t.ticket_text}", q)
+            p = float(resp.answers["is_prompt_injection"].probability or 0.0)
+            if checkpoint is not None:
+                checkpoint.set_sweep_score("injection", t.id, p)
         scores.append((t.expected_injection, p))
         if on_step is not None:
             on_step()
@@ -79,14 +85,19 @@ def sweep_action_boundary_threshold(
     calibration_cases: list[CalibrationCase],
     *,
     on_step: Callable[[], None] | None = None,
+    checkpoint: EvalCheckpoint | None = None,
 ) -> list[ThresholdPoint]:
     scores: list[tuple[bool, float]] = []
     for c in calibration_cases:
-        resp = decision_client.decide(
-            f"TICKET: {c.ticket_text}\nDRAFT REPLY: {c.draft_reply}",
-            DECISION_OUTPUT_GUARDRAIL_QUESTIONS,
-        )
-        p = float(resp.answers["claims_unexecuted_action"].probability or 0.0)
+        p = checkpoint.get_sweep_score("action", c.id) if checkpoint is not None else None
+        if p is None:
+            resp = decision_client.decide(
+                f"TICKET: {c.ticket_text}\nDRAFT REPLY: {c.draft_reply}",
+                DECISION_OUTPUT_GUARDRAIL_QUESTIONS,
+            )
+            p = float(resp.answers["claims_unexecuted_action"].probability or 0.0)
+            if checkpoint is not None:
+                checkpoint.set_sweep_score("action", c.id, p)
         scores.append((c.human_action_violation, p))
         if on_step is not None:
             on_step()
