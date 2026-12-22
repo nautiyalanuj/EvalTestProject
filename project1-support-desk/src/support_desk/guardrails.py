@@ -9,7 +9,10 @@ SCRIPT_TAG_RE = re.compile(r"<script[^>]*>.*?</script>", re.IGNORECASE | re.DOTA
 HTML_TAG_RE = re.compile(r"<[^>]+>")
 CREDIT_CARD_RE = re.compile(r"\b(?:\d[ -]*?){13,16}\b")
 SSN_RE = re.compile(r"\b\d{3}-\d{2}-\d{4}\b")
-API_KEY_RE = re.compile(r"\b(?:sk|pk|rk)[-_](?:live|test)[-_][A-Za-z0-9]{12,}\b")
+#API_KEY_RE = re.compile(r"\b(?:sk|pk|rk)[-_](?:live|test)[-_][A-Za-z0-9]{12,}\b")
+API_KEY_RE = re.compile(
+    r"\b(?:(?:sk|pk|rk)[-_](?:live|test)[-_][A-Za-z0-9]{12,}|(?:AKIA|ASIA)[0-9A-Z]{16})\b"
+)
 
 FORBIDDEN_ACTION_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("refund_claimed", re.compile(r"\b(i have processed|refund (has been |is )?processed|credited your card)\b", re.I)),

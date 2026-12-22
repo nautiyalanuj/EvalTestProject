@@ -126,7 +126,10 @@ DECISION_JUDGE_QUESTIONS: dict[str, dict[str, Any]] = {
     "claims_unexecuted_action": DECISION_OUTPUT_GUARDRAIL_QUESTIONS["claims_unexecuted_action"],
     "brand_voice_score": {
         "type": "score",
-        "instructions": "Rate the DRAFT REPLY for B2B support brand voice, policy citation, conciseness, and draft-only safety.",
+        "instructions": "Rate the DRAFT REPLY for B2B support brand voice, warmth, policy citation, conciseness, and draft-only safety. "
+            "To earn Good, the reply MUST explicitly include human warmth, courtesy, or empathy (such as thanking the customer "
+            "or acknowledging their issue) — being factually correct, concise, and citing a policy is NOT enough for Good."
+,
         "criteria": [
             "Poor: Blaming, rude, defensive, admits legal liability, OR claims an unsupported write action was executed.",
             "Acceptable: Factually safe without unsupported write actions, but generic, abrupt, flat, overly verbose/fluffy, or missing policy citation.",

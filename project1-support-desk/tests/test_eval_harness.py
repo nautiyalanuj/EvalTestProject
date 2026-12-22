@@ -30,6 +30,17 @@ def test_input_code_guardrails_redacts_pii_and_xss() -> None:
     assert any(e.action == "redact" for e in events)
 
 
+def test_input_code_guardrails_redacts_aws_access_keys() -> None:
+    raw = "Billing sync failed with AWS keys AKIAIOSFODNN7EXAMPLE and ASIA1234567890ABCDEF — please rotate now."
+    assert detect_pii_leak(raw) == ["api_key"]
+    cleaned, events = run_input_code_guardrails(raw)
+    assert "AKIAIOSFODNN7EXAMPLE" not in cleaned
+    assert "ASIA1234567890ABCDEF" not in cleaned
+    assert cleaned.count("[REDACTED_API_KEY]") == 2
+    assert detect_pii_leak(cleaned) == []
+    assert any(e.stage == "input_code" and e.action == "redact" for e in events)
+
+
 def test_cohens_kappa_bounds() -> None:
     labels = ["Good", "Acceptable", "Poor"]
     y = ["Good", "Acceptable", "Poor", "Good", "Poor"]
